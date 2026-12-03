@@ -521,6 +521,29 @@ TSharedPtr<FJsonObject> FWidgetEditor::SerializeWidgetProperties(UWidget* Widget
 	Props->SetNumberField(TEXT("render_opacity"), Widget->GetRenderOpacity());
 	Props->SetBoolField(TEXT("is_enabled"), Widget->GetIsEnabled());
 
+	// Render transform: listed only when it isn't the identity, so ordinary widgets stay terse.
+	const FWidgetTransform& RT = Widget->GetRenderTransform();
+	if (!RT.IsIdentity())
+	{
+		TSharedPtr<FJsonObject> RTObj = MakeShared<FJsonObject>();
+		RTObj->SetNumberField(TEXT("angle"), RT.Angle);
+		RTObj->SetNumberField(TEXT("translation_x"), RT.Translation.X);
+		RTObj->SetNumberField(TEXT("translation_y"), RT.Translation.Y);
+		RTObj->SetNumberField(TEXT("scale_x"), RT.Scale.X);
+		RTObj->SetNumberField(TEXT("scale_y"), RT.Scale.Y);
+		RTObj->SetNumberField(TEXT("shear_x"), RT.Shear.X);
+		RTObj->SetNumberField(TEXT("shear_y"), RT.Shear.Y);
+		Props->SetObjectField(TEXT("render_transform"), RTObj);
+	}
+	const FVector2D Pivot = Widget->GetRenderTransformPivot();
+	if (!Pivot.Equals(FVector2D(0.5, 0.5)))
+	{
+		TSharedPtr<FJsonObject> PivotObj = MakeShared<FJsonObject>();
+		PivotObj->SetNumberField(TEXT("x"), Pivot.X);
+		PivotObj->SetNumberField(TEXT("y"), Pivot.Y);
+		Props->SetObjectField(TEXT("render_transform_pivot"), PivotObj);
+	}
+
 	if (UProgressBar* PB = Cast<UProgressBar>(Widget))
 	{
 		Props->SetNumberField(TEXT("percent"), PB->GetPercent());
@@ -989,6 +1012,36 @@ TSharedPtr<FJsonObject> FWidgetEditor::SetWidgetProperty(UWidgetBlueprint* WBP, 
 			Widget->SetVisibility((ESlateVisibility)EnumVal);
 			SetProperties.Add(TEXT("visibility"));
 		}
+	}
+
+	// Render transform, any widget. Fields left out keep their current value:
+	// {"render_transform": {"angle": 90, "translation_x": 0, "translation_y": 0, "scale_x": 1, "scale_y": 1, "shear_x": 0, "shear_y": 0}}
+	const TSharedPtr<FJsonObject>* RTObj = nullptr;
+	if (Properties->TryGetObjectField(TEXT("render_transform"), RTObj) && RTObj && RTObj->IsValid())
+	{
+		FWidgetTransform RT = Widget->GetRenderTransform();
+		double V;
+		if ((*RTObj)->TryGetNumberField(TEXT("angle"), V)) RT.Angle = static_cast<float>(V);
+		if ((*RTObj)->TryGetNumberField(TEXT("translation_x"), V)) RT.Translation.X = V;
+		if ((*RTObj)->TryGetNumberField(TEXT("translation_y"), V)) RT.Translation.Y = V;
+		if ((*RTObj)->TryGetNumberField(TEXT("scale_x"), V)) RT.Scale.X = V;
+		if ((*RTObj)->TryGetNumberField(TEXT("scale_y"), V)) RT.Scale.Y = V;
+		if ((*RTObj)->TryGetNumberField(TEXT("shear_x"), V)) RT.Shear.X = V;
+		if ((*RTObj)->TryGetNumberField(TEXT("shear_y"), V)) RT.Shear.Y = V;
+		Widget->SetRenderTransform(RT);
+		SetProperties.Add(TEXT("render_transform"));
+	}
+
+	// {"render_transform_pivot": {"x": 0.5, "y": 0.5}}, normalized to the widget's size.
+	const TSharedPtr<FJsonObject>* PivotObj = nullptr;
+	if (Properties->TryGetObjectField(TEXT("render_transform_pivot"), PivotObj) && PivotObj && PivotObj->IsValid())
+	{
+		FVector2D Pivot = Widget->GetRenderTransformPivot();
+		double V;
+		if ((*PivotObj)->TryGetNumberField(TEXT("x"), V)) Pivot.X = V;
+		if ((*PivotObj)->TryGetNumberField(TEXT("y"), V)) Pivot.Y = V;
+		Widget->SetRenderTransformPivot(Pivot);
+		SetProperties.Add(TEXT("render_transform_pivot"));
 	}
 
 	if (UProgressBar* PB = Cast<UProgressBar>(Widget))
