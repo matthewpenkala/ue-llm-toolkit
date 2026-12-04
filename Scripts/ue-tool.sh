@@ -61,11 +61,23 @@ find_editor() {
         echo "$UE_EDITOR"
         return 0
     fi
-    # Check default UE 5.7 install locations
-    local p
-    for p in \
-        "C:/Program Files/Epic Games/UE_5.7/Engine/Binaries/Win64/UnrealEditor.exe" \
-        "/Users/Shared/Epic Games/UE_5.7/Engine/Binaries/Mac/UnrealEditor.app/Contents/MacOS/UnrealEditor"; do
+    # Check default launcher install locations: the project's EngineAssociation
+    # first (e.g. "5.9"), then UE 5.7
+    local p v versions=()
+    local uproject
+    if uproject=$(find_uproject); then
+        v=$(sed -n 's/.*"EngineAssociation"[[:space:]]*:[[:space:]]*"\([0-9][0-9.]*\)".*/\1/p' "$uproject" | head -1)
+        [[ -n "$v" ]] && versions+=("$v")
+    fi
+    [[ " ${versions[*]-} " == *" 5.7 "* ]] || versions+=("5.7")
+    local candidates=()
+    for v in "${versions[@]}"; do
+        candidates+=(
+            "C:/Program Files/Epic Games/UE_$v/Engine/Binaries/Win64/UnrealEditor.exe"
+            "/Users/Shared/Epic Games/UE_$v/Engine/Binaries/Mac/UnrealEditor.app/Contents/MacOS/UnrealEditor"
+        )
+    done
+    for p in "${candidates[@]}"; do
         if [[ -f "$p" ]]; then
             echo "$p"
             return 0
