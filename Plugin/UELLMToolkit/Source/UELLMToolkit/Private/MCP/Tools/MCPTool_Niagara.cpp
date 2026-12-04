@@ -407,7 +407,7 @@ TSharedPtr<FJsonObject> FMCPTool_Niagara::BuildRendererInfoJson(const UNiagaraRe
 		RendererObj->SetStringField(TEXT("alignment"), StaticEnum<ENiagaraSpriteAlignment>()->GetNameStringByValue(static_cast<int64>(SpriteRenderer->Alignment)));
 		RendererObj->SetStringField(TEXT("facing_mode"), StaticEnum<ENiagaraSpriteFacingMode>()->GetNameStringByValue(static_cast<int64>(SpriteRenderer->FacingMode)));
 		RendererObj->SetStringField(TEXT("sub_image_size"), FString::Printf(TEXT("%dx%d"),
-			FMath::RoundToInt(SpriteRenderer->SubImageSize.X), FMath::RoundToInt(SpriteRenderer->SubImageSize.Y)));
+			static_cast<int32>(FMath::RoundToInt(SpriteRenderer->SubImageSize.X)), static_cast<int32>(FMath::RoundToInt(SpriteRenderer->SubImageSize.Y))));
 	}
 	else if (const UNiagaraMeshRendererProperties* MeshRenderer = Cast<UNiagaraMeshRendererProperties>(Renderer))
 	{

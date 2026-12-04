@@ -822,7 +822,7 @@ void FPIESequenceRunner::ExecuteInputStep(const FPIESequenceStep& Step)
 	AddDiagEntry(DiagMsg);
 
 	UE_LOG(LogUnrealClaude, Log, TEXT("PIESequenceRunner: Input step - Injected %s %s (frame %llu)"),
-		*Action->GetName(), *ValueStr, GFrameNumber);
+		*Action->GetName(), *ValueStr, static_cast<uint64>(GFrameNumber));
 }
 
 void FPIESequenceRunner::ExecuteHoldStep(const FPIESequenceStep& Step, int32 StepIndex)
@@ -933,7 +933,7 @@ void FPIESequenceRunner::ExecuteHoldStep(const FPIESequenceStep& Step, int32 Ste
 					if (H->TickCount == 1 || H->TickCount % 30 == 0)
 					{
 						UE_LOG(LogUnrealClaude, Log, TEXT("[PIE-DBG] HOLD_TICK step=%d tick=%d action=%s frame=%llu"),
-							StepIndex, H->TickCount, *Action->GetName(), GFrameNumber);
+							StepIndex, H->TickCount, *Action->GetName(), static_cast<uint64>(GFrameNumber));
 						LogPlayerState(*FString::Printf(TEXT("HOLD_TICK_%d step=%d"), H->TickCount, StepIndex));
 					}
 				}
@@ -957,7 +957,7 @@ void FPIESequenceRunner::ExecuteHoldStep(const FPIESequenceStep& Step, int32 Ste
 						TimerMgr->ClearTimer(Found->TimerHandle);
 					}
 					UE_LOG(LogUnrealClaude, Log, TEXT("[PIE-DBG] HOLD_END step=%d ticks=%d action=%s frame=%llu"),
-						StepIndex, FinalTicks, *Action->GetName(), GFrameNumber);
+						StepIndex, FinalTicks, *Action->GetName(), static_cast<uint64>(GFrameNumber));
 					LogPlayerState(*FString::Printf(TEXT("HOLD_END step=%d ticks=%d"), StepIndex, FinalTicks));
 					AddDiagEntry(FString::Printf(TEXT("hold_end:%s ticks=%d"), *Action->GetName(), FinalTicks));
 					ActiveHolds.Remove(StepIndex);
@@ -969,7 +969,7 @@ void FPIESequenceRunner::ExecuteHoldStep(const FPIESequenceStep& Step, int32 Ste
 	ActiveHolds.Add(StepIndex, MoveTemp(Hold));
 
 	UE_LOG(LogUnrealClaude, Log, TEXT("PIESequenceRunner: Hold step %d - %s %s for %dms (frame %llu)"),
-		StepIndex, *Action->GetName(), *ValueStr, static_cast<int32>(Step.DurationMs), GFrameNumber);
+		StepIndex, *Action->GetName(), *ValueStr, static_cast<int32>(Step.DurationMs), static_cast<uint64>(GFrameNumber));
 }
 
 void FPIESequenceRunner::ExecuteCaptureStep(const FPIESequenceStep& Step)
@@ -994,7 +994,7 @@ void FPIESequenceRunner::ExecuteConsoleStep(const FPIESequenceStep& Step)
 	AddDiagEntry(FString::Printf(TEXT("console:%s"), *Step.Command));
 
 	UE_LOG(LogUnrealClaude, Log, TEXT("PIESequenceRunner: Console step - '%s' (frame %llu)"),
-		*Step.Command, GFrameNumber);
+		*Step.Command, static_cast<uint64>(GFrameNumber));
 }
 
 void FPIESequenceRunner::OnSequenceComplete()
@@ -1270,7 +1270,7 @@ void FPIESequenceRunner::ExecuteInputTapeStep(const FPIESequenceStep& Step, int3
 	AddDiagEntry(FString::Printf(TEXT("tape_start:%s frames=%d"), *Action->GetName(), Step.TapeValues.Num()));
 
 	UE_LOG(LogUnrealClaude, Log, TEXT("PIESequenceRunner: Tape step %d - %s, %d frames (frame %llu)"),
-		StepIndex, *Action->GetName(), Step.TapeValues.Num(), GFrameNumber);
+		StepIndex, *Action->GetName(), Step.TapeValues.Num(), static_cast<uint64>(GFrameNumber));
 }
 
 void FPIESequenceRunner::OnEndFrameTick()
@@ -1296,7 +1296,7 @@ void FPIESequenceRunner::OnEndFrameTick()
 		FRotator Rot = Pawn->GetActorRotation();
 		FRotator CtrlRot = PC->GetControlRotation();
 		UE_LOG(LogUnrealClaude, Log, TEXT("[REPLAY-POS] frame=%llu loc=(%.2f,%.2f,%.2f) rot=(%.2f,%.2f,%.2f) ctrl=(%.2f,%.2f,%.2f)"),
-			GFrameNumber, Loc.X, Loc.Y, Loc.Z, Rot.Pitch, Rot.Yaw, Rot.Roll, CtrlRot.Pitch, CtrlRot.Yaw, CtrlRot.Roll);
+			static_cast<uint64>(GFrameNumber), Loc.X, Loc.Y, Loc.Z, Rot.Pitch, Rot.Yaw, Rot.Roll, CtrlRot.Pitch, CtrlRot.Yaw, CtrlRot.Roll);
 	}
 
 	for (int32 i = ActiveTapes.Num() - 1; i >= 0; --i)
@@ -1306,7 +1306,7 @@ void FPIESequenceRunner::OnEndFrameTick()
 		if (Tape.CurrentIndex >= Tape.TotalFrames)
 		{
 			UE_LOG(LogUnrealClaude, Log, TEXT("[PIE-DBG] TAPE_END step=%d ticks=%d action=%s frame=%llu"),
-				Tape.StepIndex, Tape.TotalFrames, *Tape.Action->GetName(), GFrameNumber);
+				Tape.StepIndex, Tape.TotalFrames, *Tape.Action->GetName(), static_cast<uint64>(GFrameNumber));
 			LogPlayerState(*FString::Printf(TEXT("TAPE_END step=%d ticks=%d"), Tape.StepIndex, Tape.TotalFrames));
 			AddDiagEntry(FString::Printf(TEXT("tape_end:%s ticks=%d"), *Tape.Action->GetName(), Tape.TotalFrames));
 			ActiveTapes.RemoveAt(i);
@@ -1345,7 +1345,7 @@ void FPIESequenceRunner::OnEndFrameTick()
 		{
 			UE_LOG(LogUnrealClaude, Log, TEXT("[PIE-DBG] TAPE_TICK step=%d tick=%d/%d action=%s val=(%.2f,%.2f) frame=%llu"),
 				Tape.StepIndex, Tape.CurrentIndex + 1, Tape.TotalFrames, *Action->GetName(),
-				Val.X, Val.Y, GFrameNumber);
+				Val.X, Val.Y, static_cast<uint64>(GFrameNumber));
 		}
 
 		Tape.CurrentIndex++;
@@ -1461,7 +1461,7 @@ void FPIESequenceRunner::DoNormalCapture()
 		GameTime = PIEWorld->GetTimeSeconds();
 	}
 
-	FString Filename = FString::Printf(TEXT("f%06llu_t%.3f.jpg"), GFrameNumber, GameTime);
+	FString Filename = FString::Printf(TEXT("f%06llu_t%.3f.jpg"), static_cast<uint64>(GFrameNumber), GameTime);
 	FString FullPath = OutputDir / Filename;
 
 	FFileHelper::SaveArrayToFile(
@@ -1558,7 +1558,7 @@ void FPIESequenceRunner::DoNamedCapture(const FString& CaptureName)
 	CapturedFiles.Add(FullPath);
 
 	UE_LOG(LogUnrealClaude, Log, TEXT("PIESequenceRunner: Captured '%s' at frame %llu (t=%.3f) -> %s"),
-		*CaptureName, GFrameNumber, GameTime, *FullPath);
+		*CaptureName, static_cast<uint64>(GFrameNumber), GameTime, *FullPath);
 }
 
 void FPIESequenceRunner::LogPlayerState(const TCHAR* Context) const
@@ -1584,7 +1584,7 @@ void FPIESequenceRunner::LogPlayerState(const TCHAR* Context) const
 
 	UE_LOG(LogUnrealClaude, Log,
 		TEXT("[PIE-DBG] %s | frame=%llu t=%.3f | pos=(%.1f, %.1f, %.1f) rot=(P=%.1f Y=%.1f R=%.1f) vel=(%.1f, %.1f, %.1f) speed=%.1f"),
-		Context, GFrameNumber, PIEWorld->GetTimeSeconds(),
+		Context, static_cast<uint64>(GFrameNumber), PIEWorld->GetTimeSeconds(),
 		Loc.X, Loc.Y, Loc.Z,
 		Rot.Pitch, Rot.Yaw, Rot.Roll,
 		Vel.X, Vel.Y, Vel.Z, Vel.Size());

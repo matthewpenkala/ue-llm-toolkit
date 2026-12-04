@@ -258,10 +258,10 @@ FMCPToolResult FMCPTool_GameplayDebug::ExecuteInjectInput(const TSharedRef<FJson
 	Data->SetStringField(TEXT("action_path"), Action->GetPathName());
 	Data->SetNumberField(TEXT("frame_number"), static_cast<double>(GFrameNumber));
 
-	UE_LOG(LogUnrealClaude, Log, TEXT("GameplayDebug: Injected %s at frame %llu"), *Action->GetName(), GFrameNumber);
+	UE_LOG(LogUnrealClaude, Log, TEXT("GameplayDebug: Injected %s at frame %llu"), *Action->GetName(), static_cast<uint64>(GFrameNumber));
 
 	return FMCPToolResult::Success(
-		FString::Printf(TEXT("Injected %s at frame %llu"), *Action->GetName(), GFrameNumber),
+		FString::Printf(TEXT("Injected %s at frame %llu"), *Action->GetName(), static_cast<uint64>(GFrameNumber)),
 		Data);
 }
 
@@ -485,7 +485,7 @@ FMCPToolResult FMCPTool_GameplayDebug::ExecuteCapturePIE(const TSharedRef<FJsonO
 	Data->SetStringField(TEXT("viewport_type"), TEXT("PIE"));
 
 	return FMCPToolResult::Success(
-		FString::Printf(TEXT("Captured PIE viewport at frame %llu (t=%.3f)"), GFrameNumber, GameTime),
+		FString::Printf(TEXT("Captured PIE viewport at frame %llu (t=%.3f)"), static_cast<uint64>(GFrameNumber), GameTime),
 		Data);
 }
 
