@@ -15,6 +15,13 @@
 #include "Windows/AllowWindowsPlatformTypes.h"
 #include <windows.h>
 #include "Windows/HideWindowsPlatformTypes.h"
+#elif PLATFORM_MAC
+// CarbonCore (pulled in via AppKit) defines a legacy struct named FVector that
+// collides with UE's alias — same workaround the engine uses in MacSystemIncludes.h
+#pragma push_macro("FVector")
+#define FVector FVectorWorkaround
+#import <AppKit/AppKit.h>
+#pragma pop_macro("FVector")
 #endif
 
 FString FClipboardImageUtils::GetScreenshotDirectory()
@@ -56,6 +63,15 @@ bool FClipboardImageUtils::ClipboardHasImage()
 	}
 
 	return false;
+#elif PLATFORM_MAC
+	// Native NSPasteboard query (the previous osascript-via-sh approach never
+	// survived FPlatformProcess::ExecProcess's argument tokenization)
+	@autoreleasepool
+	{
+		NSPasteboard* Pasteboard = [NSPasteboard generalPasteboard];
+		return [Pasteboard canReadItemWithDataConformingToTypes:
+			@[NSPasteboardTypePNG, NSPasteboardTypeTIFF]] == YES;
+	}
 #else
 	return false;
 #endif
@@ -251,6 +267,58 @@ bool FClipboardImageUtils::SaveClipboardImageToFile(FString& OutFilePath, const 
 
 	UE_LOG(LogUnrealClaude, Warning, TEXT("Failed to get clipboard image. Install wl-paste (wl-clipboard) or xclip."));
 	return false;
+
+#elif PLATFORM_MAC
+	// Native NSPasteboard read: PNG directly, or TIFF converted via NSBitmapImageRep
+	TArray<uint8> PngBytes;
+	@autoreleasepool
+	{
+		NSPasteboard* Pasteboard = [NSPasteboard generalPasteboard];
+		NSData* PngData = [Pasteboard dataForType:NSPasteboardTypePNG];
+		if (!PngData)
+		{
+			if (NSData* TiffData = [Pasteboard dataForType:NSPasteboardTypeTIFF])
+			{
+				if (NSBitmapImageRep* Rep = [NSBitmapImageRep imageRepWithData:TiffData])
+				{
+					PngData = [Rep representationUsingType:NSBitmapImageFileTypePNG
+					                            properties:@{}];
+				}
+			}
+		}
+		if (PngData && [PngData length] > 0)
+		{
+			PngBytes.Append(static_cast<const uint8*>([PngData bytes]),
+				static_cast<int64>([PngData length]));
+		}
+	}
+
+	if (PngBytes.Num() == 0)
+	{
+		UE_LOG(LogUnrealClaude, Warning, TEXT("No PNG/TIFF image data in the clipboard"));
+		return false;
+	}
+
+	// Ensure directory exists
+	IFileManager::Get().MakeDirectory(*SaveDirectory, true);
+
+	// Generate filename with timestamp
+	FDateTime Now = FDateTime::Now();
+	FString FileName = FString::Printf(TEXT("clipboard_%04d%02d%02d_%02d%02d%02d.png"),
+		Now.GetYear(), Now.GetMonth(), Now.GetDay(),
+		Now.GetHour(), Now.GetMinute(), Now.GetSecond());
+
+	OutFilePath = FPaths::Combine(SaveDirectory, FileName);
+
+	if (!FFileHelper::SaveArrayToFile(PngBytes, *OutFilePath))
+	{
+		UE_LOG(LogUnrealClaude, Error, TEXT("Failed to save clipboard image to: %s"), *OutFilePath);
+		return false;
+	}
+
+	UE_LOG(LogUnrealClaude, Log, TEXT("Saved clipboard image: %s (%d bytes)"),
+		*OutFilePath, PngBytes.Num());
+	return true;
 
 #else
 	UE_LOG(LogUnrealClaude, Warning, TEXT("Clipboard image paste is not supported on this platform"));
