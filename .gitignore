@@ -15,6 +15,10 @@ Plugin/UELLMToolkit/Intermediate/
 Plugin/UELLMToolkit/Resources/mcp-bridge/node_modules/
 Plugin/UELLMToolkit/Resources/mcp-bridge/.env
 
+# Python bytecode from CLI tests
+__pycache__/
+*.pyc
+
 # OS files
 Thumbs.db
 .DS_Store
