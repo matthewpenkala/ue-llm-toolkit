@@ -4,6 +4,7 @@ Launch this script via UnrealEditor-Cmd's -ExecutePythonScript switch with
 UE_TOOLKIT_RENDER_REQUEST set to the path of a trusted JSON request.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -88,6 +89,63 @@ def verify_frames(paths, frames_dir: Path, start_frame: int, end_frame_exclusive
     return [entries[frame] for frame in sorted(entries)]
 
 
+def review_source_identity(request: ReviewRequest, content_dir: Path):
+    """Fingerprint the descriptor and three primary packages this job names."""
+    project_file = request.project_file.resolve(strict=True)
+    content_dir = content_dir.resolve()
+    packages = {}
+    for name, suffix in (("map", ".umap"), ("sequence", ".uasset"), ("preset", ".uasset")):
+        object_path = getattr(request, name)
+        package_path = None
+        if object_path.startswith("/Game/"):
+            relative = object_path[len("/Game/"):].rsplit(".", 1)[0] + suffix
+            candidate = (content_dir / relative).resolve()
+            if candidate.is_relative_to(content_dir) and candidate.is_file():
+                package_path = candidate
+        packages[name] = {
+            "object_path": object_path,
+            "content_relative_file": (
+                package_path.relative_to(content_dir).as_posix() if package_path else None
+            ),
+            "sha256": file_sha256(package_path) if package_path else None,
+        }
+    return {
+        "scope": "descriptor_and_accessible_primary_packages",
+        "project_sha256": file_sha256(project_file),
+        "packages": packages,
+    }
+
+
+def file_sha256(path: Path):
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def file_identity(path: Path):
+    """Identify the file bytes using one open handle."""
+    with path.open("rb") as source:
+        before = os.fstat(source.fileno())
+        sha256 = hashlib.file_digest(source, "sha256").hexdigest()
+        after = os.fstat(source.fileno())
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise ValueError(f"File changed while reading its identity: {path}")
+    return {"sha256": sha256, "size_bytes": after.st_size}
+
+
+def frame_blobs(run_dir: Path, inventory):
+    return [file_identity(run_dir / entry["path"]) for entry in inventory]
+
+
+def sequence_display_rate(unreal, sequence):
+    extensions = getattr(unreal, "MovieSceneSequenceExtensions", None)
+    if extensions is None:
+        return None
+    rate = extensions.get_display_rate(sequence)
+    if rate.numerator <= 0 or rate.denominator <= 0:
+        raise ValueError("The saved sequence has an invalid display rate")
+    return {"numerator": rate.numerator, "denominator": rate.denominator}
+
+
 class ReviewRender:
     def __init__(self, unreal, request, project_file):
         self.unreal = unreal
@@ -99,6 +157,9 @@ class ReviewRender:
         self.frame_paths = None
         self.job_failure = None
         self.finished = False
+        self.display_rate = None
+        self.content_dir = project_file.parent / "Content"
+        self.source_identity = None
 
     def load_saved(self, path, expected_type):
         asset = self.unreal.load_asset(path)
@@ -112,8 +173,10 @@ class ReviewRender:
         if subsystem.get_active_executor() is not None or subsystem.is_rendering():
             raise RuntimeError("Movie Render Queue already has an active executor")
 
+        self.source_identity = review_source_identity(request, self.content_dir)
         self.load_saved(request.map, ue.World)
-        self.load_saved(request.sequence, ue.LevelSequence)
+        sequence = self.load_saved(request.sequence, ue.LevelSequence)
+        self.display_rate = sequence_display_rate(ue, sequence)
         preset = self.load_saved(request.preset, ue.MoviePipelinePrimaryConfig)
 
         self.queue = ue.MoviePipelineQueue()
@@ -179,12 +242,15 @@ class ReviewRender:
                 self.frame_paths, self.frames_dir,
                 self.request.start_frame, self.request.end_frame_exclusive,
             )
+            blobs = frame_blobs(self.request.run_dir, frames)
+            if review_source_identity(self.request, self.content_dir) != self.source_identity:
+                raise RuntimeError("A tracked review source changed during rendering")
         except Exception as error:
             self.finish(error=str(error))
         else:
-            self.finish(frames=frames)
+            self.finish(frames=frames, blobs=blobs)
 
-    def finish(self, *, frames=None, error=None):
+    def finish(self, *, frames=None, blobs=None, error=None):
         if self.finished:
             return
         self.finished = True
@@ -205,6 +271,12 @@ class ReviewRender:
         if error is not None:
             summary["error"] = error
             self.unreal.log_error(f"UE Toolkit review: {error}")
+        else:
+            summary["launcher_completion"] = "pending"
+            summary["frame_blobs"] = blobs
+            summary["source_identity"] = self.source_identity
+            if self.display_rate is not None:
+                summary["display_rate"] = self.display_rate
         try:
             manifest = request.run_dir / "review.json"
             pending = manifest.with_suffix(".tmp")

@@ -1,3 +1,6 @@
+# Private project evidence, workspaces, and provenance
+/.project-local/
+
 # UE build artifacts
 Plugin/UELLMToolkit/Binaries/
 Plugin/UELLMToolkit/Intermediate/
@@ -15,9 +18,10 @@ Plugin/UELLMToolkit/Intermediate/
 Plugin/UELLMToolkit/Resources/mcp-bridge/node_modules/
 Plugin/UELLMToolkit/Resources/mcp-bridge/.env
 
-# Python bytecode from CLI tests
+# Python bytecode and local Ruff cache
 __pycache__/
 *.pyc
+/.ruff_cache/
 
 # OS files
 Thumbs.db

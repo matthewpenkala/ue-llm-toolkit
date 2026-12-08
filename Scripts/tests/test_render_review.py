@@ -6,14 +6,15 @@ import tempfile
 import unittest
 import zlib
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Unreal"))
-from render_review import ReviewRequest, verify_frames
+from render_review import ReviewRequest, file_identity, review_source_identity, sequence_display_rate, verify_frames
 from run_review import run
 
 
-def one_pixel_png():
+def one_pixel_png(rgb=b"\xff\x00\x00"):
     def chunk(kind, data):
         return (
             struct.pack(">I", len(data))
@@ -25,7 +26,7 @@ def one_pixel_png():
     return (
         b"\x89PNG\r\n\x1a\n"
         + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
-        + chunk(b"IDAT", zlib.compress(b"\x00\xff\x00\x00"))
+        + chunk(b"IDAT", zlib.compress(b"\x00" + rgb))
         + chunk(b"IEND", b"")
     )
 
@@ -73,6 +74,33 @@ class ReviewTests(unittest.TestCase):
         ):
             with self.subTest(overrides=overrides), self.assertRaisesRegex(ValueError, error):
                 ReviewRequest.read(self.write_request(**overrides))
+
+    def test_identity_tracks_primary_packages_and_leaves_unavailable_assets_explicit(self):
+        request = ReviewRequest.read(self.write_request(preset="/Plugin/Cinema/Preview.Preview"))
+        content = self.root / "Content"
+        (content / "Maps").mkdir(parents=True)
+        (content / "Cinematics").mkdir()
+        (content / "Maps" / "Harbor.umap").write_bytes(b"map")
+        sequence = content / "Cinematics" / "Review.uasset"
+        sequence.write_bytes(b"sequence")
+        before = review_source_identity(request, content)
+        self.assertEqual(before["packages"]["map"]["content_relative_file"], "Maps/Harbor.umap")
+        self.assertIsNone(before["packages"]["preset"]["sha256"])
+        sequence.write_bytes(b"new sequence bytes")
+        after = review_source_identity(request, content)
+        self.assertNotEqual(before["packages"]["sequence"]["sha256"], after["packages"]["sequence"]["sha256"])
+        self.assertEqual(before["packages"]["map"], after["packages"]["map"])
+        self.assertEqual(before["project_sha256"], after["project_sha256"])
+
+    def test_display_rate_preserves_rational_rate_or_reports_unavailable(self):
+        self.assertIsNone(sequence_display_rate(SimpleNamespace(), object()))
+        extensions = SimpleNamespace(
+            get_display_rate=lambda _: SimpleNamespace(numerator=24000, denominator=1001),
+        )
+        unreal = SimpleNamespace(MovieSceneSequenceExtensions=extensions)
+        self.assertEqual(sequence_display_rate(unreal, object()), {
+            "numerator": 24000, "denominator": 1001,
+        })
 
     def test_only_complete_unique_frames_inside_the_run_count(self):
         frame = self.frames / "review_0001_0000.png"
@@ -156,6 +184,71 @@ class ReviewTests(unittest.TestCase):
             popen.return_value.wait.side_effect = write_incomplete_manifest
             with self.assertRaisesRegex(RuntimeError, "invalid frame inventory"):
                 run(Path(sys.executable), request_file, 10, local_ddc=False)
+
+    def test_engine_shutdown_error_does_not_accept_success_manifest(self):
+        request_file = self.write_request()
+        request = ReviewRequest.read(request_file)
+
+        def write_manifest_and_fail(**_):
+            request.run_dir.mkdir()
+            manifest = {
+                key: getattr(request, key)
+                for key in ("map", "sequence", "preset", "start_frame", "end_frame_exclusive")
+            }
+            manifest.update(
+                schema_version=1, editor_pid=1234, project_file=str(self.project), status="succeeded",
+            )
+            (request.run_dir / "review.json").write_text(json.dumps(manifest), encoding="utf-8")
+            return 3
+
+        with patch("run_review.subprocess.Popen") as popen:
+            popen.return_value.pid = 1234
+            popen.return_value.wait.side_effect = write_manifest_and_fail
+            with self.assertRaisesRegex(RuntimeError, "exited 3 after writing a success manifest"):
+                run(Path(sys.executable), request_file, 10, local_ddc=True, no_cef=True)
+            self.assertIn("-nocef", popen.call_args.args[0])
+
+    def test_clean_exit_verifies_new_frame_bytes_and_rejects_a_same_size_replacement(self):
+        for replace in (False, True):
+            with self.subTest(replace=replace):
+                request_file = self.write_request(
+                    start_frame=1, end_frame_exclusive=2, run_dir=str(self.root / f"run-{replace}"),
+                )
+                request = ReviewRequest.read(request_file)
+                path = request.run_dir / "frames/review_0001_0000.png"
+                receipt = request.run_dir / "review.json"
+
+                def write_pending_receipt(**_):
+                    path.parent.mkdir(parents=True)
+                    path.write_bytes(one_pixel_png())
+                    blob = file_identity(path)
+                    payload = {
+                        key: getattr(request, key)
+                        for key in ("map", "sequence", "preset", "start_frame", "end_frame_exclusive")
+                    }
+                    payload.update(
+                        schema_version=1, editor_pid=1234, project_file=str(self.project),
+                        status="succeeded", launcher_completion="pending", frame_blobs=[blob],
+                        frames=[{"path": "frames/review_0001_0000.png", "width": 1, "height": 1}],
+                    )
+                    receipt.write_text(json.dumps(payload), encoding="utf-8")
+                    if replace:
+                        path.write_bytes(one_pixel_png(b"\x00\x00\xff"))
+                        self.assertEqual(path.stat().st_size, blob["size_bytes"])
+                    return 0
+
+                with patch("run_review.subprocess.Popen") as popen:
+                    popen.return_value.pid = 1234
+                    popen.return_value.wait.side_effect = write_pending_receipt
+                    if replace:
+                        with self.assertRaisesRegex(RuntimeError, "frame bytes"):
+                            run(Path(sys.executable), request_file, 10, local_ddc=False)
+                    else:
+                        self.assertEqual(run(Path(sys.executable), request_file, 10, local_ddc=False), receipt)
+                self.assertEqual(
+                    json.loads(receipt.read_text(encoding="utf-8"))["launcher_completion"],
+                    "pending" if replace else "verified",
+                )
 
     def test_timeout_terminates_and_reaps_the_owned_process(self):
         request_file = self.write_request()
