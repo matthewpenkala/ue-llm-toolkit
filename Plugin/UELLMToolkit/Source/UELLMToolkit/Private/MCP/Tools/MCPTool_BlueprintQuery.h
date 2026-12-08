@@ -108,9 +108,9 @@ public:
 			FMCPToolParameter(TEXT("pin_filter"), TEXT("string"),
 				TEXT("For 'get_node_connections': comma-separated pin names to include"), false),
 			FMCPToolParameter(TEXT("max_depth"), TEXT("number"),
-				TEXT("For 'get_exec_chain' (default: 50): max walk depth. For 'get_defaults' (default: 0, max: 8): recurse into instanced UObject subobject fields."), false, TEXT("50")),
+				TEXT("For 'get_exec_chain' (default: 50): max walk depth. For 'get_defaults' (default: 0, max: 8): recurse into instanced UObject subobject fields."), false),
 			FMCPToolParameter(TEXT("max_properties"), TEXT("number"),
-				TEXT("For 'get_defaults' with recursion: total property-count cap (default: 500, max: 5000)."), false, TEXT("500")),
+				TEXT("For 'get_defaults': total property-count cap (default with recursion: 500, max: 5000). The response marks truncated results."), false, TEXT("500")),
 			FMCPToolParameter(TEXT("include_non_edit"), TEXT("boolean"),
 				TEXT("For 'get_defaults': include non-editable / non-BP-visible properties (default: false). Transient/deprecated/delegate properties are still skipped."), false, TEXT("false"))
 		};

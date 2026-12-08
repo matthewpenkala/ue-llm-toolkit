@@ -270,6 +270,10 @@ bool FMCPParamValidator_ValidatePropertyPath_BracketIndices::RunTest(const FStri
 		FMCPParamValidator::ValidatePropertyPath(TEXT("Foo[-1]"), Error));
 	TestFalse("Overlong index (overflow defense) is invalid",
 		FMCPParamValidator::ValidatePropertyPath(TEXT("Foo[1234567890]"), Error));
+	TestFalse("Index must end the segment",
+		FMCPParamValidator::ValidatePropertyPath(TEXT("Foo[0]Bar"), Error));
+	TestFalse("Each segment accepts a single index",
+		FMCPParamValidator::ValidatePropertyPath(TEXT("Foo[0][1]"), Error));
 
 	// Backwards-compat: pre-bracket valid paths still validate.
 	TestTrue("Plain property still valid",

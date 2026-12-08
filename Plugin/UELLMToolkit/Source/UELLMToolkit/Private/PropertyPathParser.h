@@ -15,12 +15,6 @@
  *   - Brackets index arrays:         "Foo[3]"
  *   - Combined for nested arrays:    "AIPerception.SensesConfig[0].SightRadius"
  *
- * Canonical error messages (kept consistent across read and write so LLMs can pattern-match):
- *   - "Malformed path segment 'X' (expected Name[N])"
- *   - "Non-numeric index in 'X'"
- *   - "Negative index in 'X'"
- *   - "Property path cannot contain consecutive dots"
- *   - "Property path cannot start or end with a dot"
  */
 class FPropertyPathParser
 {
@@ -31,6 +25,9 @@ public:
 	 * On failure: OutErr is set to a canonical error message.
 	 */
 	static bool ParseSegment(const FString& Raw, FString& OutName, int32& OutIndex, FString& OutErr);
+
+	/** Parse the same unsigned decimal index in bracketed and legacy dot-numeric paths. */
+	static bool ParseIndex(FStringView Text, int32& OutIndex);
 
 	/**
 	 * Split a full path into segments on '.', validating overall shape (no leading/trailing dot,

@@ -17,6 +17,11 @@ bool FPropertyPathParser::ParseSegment(const FString& Raw, FString& OutName, int
 	const int32 Open = Raw.Find(TEXT("["));
 	if (Open == INDEX_NONE)
 	{
+		if (Raw.Contains(TEXT("]")))
+		{
+			OutErr = FString::Printf(TEXT("Malformed path segment '%s' (expected Name[N])"), *Raw);
+			return false;
+		}
 		OutName = Raw;
 		return true;
 	}
@@ -34,29 +39,34 @@ bool FPropertyPathParser::ParseSegment(const FString& Raw, FString& OutName, int
 		return false;
 	}
 
-	const FString IndexStr = Raw.Mid(Open + 1, Close - Open - 1);
-	if (!IndexStr.IsNumeric())
+	const FStringView IndexText = FStringView(Raw).Mid(Open + 1, Close - Open - 1);
+	if (!ParseIndex(IndexText, OutIndex))
 	{
-		OutErr = FString::Printf(TEXT("Non-numeric index in '%s'"), *Raw);
-		return false;
-	}
-
-	// Use Atoi64 + explicit int32-range check so overlong digit strings can't wrap silently.
-	// (Validator caps bracket length to 9 digits; this is belt-and-braces for direct callers.)
-	const int64 Parsed = FCString::Atoi64(*IndexStr);
-	if (Parsed < 0)
-	{
-		OutErr = FString::Printf(TEXT("Negative index in '%s'"), *Raw);
-		return false;
-	}
-	if (Parsed > static_cast<int64>(TNumericLimits<int32>::Max()))
-	{
-		OutErr = FString::Printf(TEXT("Index in '%s' exceeds int32 range"), *Raw);
+		OutErr = FString::Printf(TEXT("Invalid array index in '%s' (expected up to nine decimal digits)"), *Raw);
 		return false;
 	}
 
 	OutName = Raw.Left(Open);
-	OutIndex = static_cast<int32>(Parsed);
+	return true;
+}
+
+bool FPropertyPathParser::ParseIndex(FStringView Text, int32& OutIndex)
+{
+	if (Text.IsEmpty() || Text.Len() > 9)
+	{
+		return false;
+	}
+
+	int32 Index = 0;
+	for (TCHAR Character : Text)
+	{
+		if (Character < TEXT('0') || Character > TEXT('9'))
+		{
+			return false;
+		}
+		Index = Index * 10 + (Character - TEXT('0'));
+	}
+	OutIndex = Index;
 	return true;
 }
 

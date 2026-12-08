@@ -72,6 +72,10 @@ bool FPropertyPathParser_ParseSegment_Malformed::RunTest(const FString& Paramete
 	TestFalse("Trailing chars after ] rejected", FPropertyPathParser::ParseSegment(TEXT("Foo[3]bar"),  Name, Index, Err));
 	TestFalse("Bracket without name rejected",   FPropertyPathParser::ParseSegment(TEXT("[3]"),        Name, Index, Err));
 	TestFalse("Empty segment rejected",          FPropertyPathParser::ParseSegment(TEXT(""),           Name, Index, Err));
+	TestFalse("Unmatched closing bracket rejected", FPropertyPathParser::ParseSegment(TEXT("Foo]"), Name, Index, Err));
+	TestFalse("Signed index rejected", FPropertyPathParser::ParseSegment(TEXT("Foo[+1]"), Name, Index, Err));
+	TestFalse("Oversized index rejected", FPropertyPathParser::ParseSegment(TEXT("Foo[4294967296]"), Name, Index, Err));
+	TestFalse("Oversized legacy index rejected", FPropertyPathParser::ParseIndex(TEXT("4294967296"), Index));
 
 	return true;
 }
