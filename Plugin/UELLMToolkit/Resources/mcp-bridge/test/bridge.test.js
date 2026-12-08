@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, realpath, rm, rmdir, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,10 +31,7 @@ function json(response, data, status = 200) {
 async function projectFixture(t) {
   const directory = await mkdtemp(join(tmpdir(), "ue-toolkit-test-"));
   const files = ["Selected Project.uproject", "Other Project.uproject"].map((file) => join(directory, file));
-  t.after(async () => {
-    await Promise.all(files.map((file) => rm(file, { force: true })));
-    await rmdir(directory);
-  });
+  t.after(() => rm(directory, { recursive: true }));
   await Promise.all(files.map((file) => writeFile(file, "{}")));
   return Promise.all(files.map((file) => realpath(file)));
 }
