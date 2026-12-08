@@ -48,7 +48,7 @@ public:
 			"  Params: asset_path, widget_name (required), properties (JSON object)\n"
 			"  All widgets: visibility, render_opacity, is_enabled,\n"
 			"    render_transform {angle, translation_x, translation_y, scale_x, scale_y, shear_x, shear_y} (fields left out are kept),\n"
-			"    render_transform_pivot {x, y} (0..1 of the widget size; default 0.5, 0.5)\n"
+			"    render_transform_pivot {x, y} (relative to widget size; default 0.5, 0.5; omitted fields are kept)\n"
 			"  ProgressBar: percent, fill_color (hex/named), bar_fill_type, is_marquee, style_fill_tint (hex/named), style_background_tint (hex/named)\n"
 			"  TextBlock: text, color, font_size, justification (Left/Center/Right), auto_wrap\n"
 			"  Image: color_and_opacity, brush_texture (asset path)\n"
