@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "InputActionValue.h"
 #include "Containers/Ticker.h"
+#include "PIESequenceExpect.h"
 
 class FPIEFrameGrabber;
 class UInputAction;
@@ -17,7 +18,9 @@ enum class EPIEStepType : uint8
 	Hold,
 	Capture,
 	Console,
-	InputTape
+	InputTape,
+	Mark,
+	Expect
 };
 
 struct FPIESequenceStep
@@ -32,6 +35,13 @@ struct FPIESequenceStep
 	FString CaptureName;
 	FString Command;
 	TArray<FVector> TapeValues;
+
+	// mark: MarkName is the recorded name. expect: MarkName is the "from" mark being compared against.
+	FString MarkName;
+	FString Metric;
+	FString Op;
+	float Threshold = 0.f;
+	FString Label;
 };
 
 enum class EPIESequenceState : uint8
@@ -63,6 +73,12 @@ struct FPIESequenceResult
 	TArray<FPIECaptureEntry> Captures;
 	double StartTime = 0.0;
 	double EndTime = 0.0;
+
+	// MACH-147: "unverified" whenever no expect steps ran — a sequence must never report
+	// "pass" for having asserted nothing.
+	FString Verdict;
+	TArray<FPIEAssertionResult> Assertions;
+	TArray<FString> Warnings;
 };
 
 class FPIESequenceRunner : public TSharedFromThis<FPIESequenceRunner>
@@ -115,6 +131,9 @@ private:
 	void ExecuteCaptureStep(const FPIESequenceStep& Step);
 	void ExecuteConsoleStep(const FPIESequenceStep& Step);
 	void ExecuteInputTapeStep(const FPIESequenceStep& Step, int32 StepIndex);
+	void ExecuteMarkStep(const FPIESequenceStep& Step);
+	void ExecuteExpectStep(const FPIESequenceStep& Step);
+	void CheckActionReachability();
 	void OnEndFrameTick();
 	void StopAllTapes();
 	void OnSequenceComplete();
@@ -173,9 +192,18 @@ private:
 		FString Event;
 		FVector PlayerLoc = FVector::ZeroVector;
 		FRotator PlayerRot = FRotator::ZeroRotator;
+		FRotator ControlRot = FRotator::ZeroRotator;
 	};
 	TArray<FDiagLogEntry> DiagLog;
 	void AddDiagEntry(const FString& Event);
+
+	// mark/expect state (MACH-147): marks recorded by "mark" steps, keyed by name;
+	// assertion results accumulated by "expect" steps, in execution order.
+	TMap<FString, FPIEMetricSample> RecordedMarks;
+	TArray<FPIEAssertionResult> AssertionResults;
+
+	// Pre-flight action-reachability warnings (not hard failures — see CheckActionReachability).
+	TArray<FString> Warnings;
 
 	FTSTicker::FDelegateHandle PIEPollTickerHandle;
 	FTimerHandle SettleTimerHandle;

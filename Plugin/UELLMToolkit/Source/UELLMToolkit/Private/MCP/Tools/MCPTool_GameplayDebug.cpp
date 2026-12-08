@@ -258,10 +258,10 @@ FMCPToolResult FMCPTool_GameplayDebug::ExecuteInjectInput(const TSharedRef<FJson
 	Data->SetStringField(TEXT("action_path"), Action->GetPathName());
 	Data->SetNumberField(TEXT("frame_number"), static_cast<double>(GFrameNumber));
 
-	UE_LOG(LogUnrealClaude, Log, TEXT("GameplayDebug: Injected %s at frame %llu"), *Action->GetName(), GFrameNumber);
+	UE_LOG(LogUnrealClaude, Log, TEXT("GameplayDebug: Injected %s at frame %llu"), *Action->GetName(), static_cast<uint64>(GFrameNumber));
 
 	return FMCPToolResult::Success(
-		FString::Printf(TEXT("Injected %s at frame %llu"), *Action->GetName(), GFrameNumber),
+		FString::Printf(TEXT("Injected %s at frame %llu"), *Action->GetName(), static_cast<uint64>(GFrameNumber)),
 		Data);
 }
 
@@ -485,7 +485,7 @@ FMCPToolResult FMCPTool_GameplayDebug::ExecuteCapturePIE(const TSharedRef<FJsonO
 	Data->SetStringField(TEXT("viewport_type"), TEXT("PIE"));
 
 	return FMCPToolResult::Success(
-		FString::Printf(TEXT("Captured PIE viewport at frame %llu (t=%.3f)"), GFrameNumber, GameTime),
+		FString::Printf(TEXT("Captured PIE viewport at frame %llu (t=%.3f)"), static_cast<uint64>(GFrameNumber), GameTime),
 		Data);
 }
 
@@ -590,6 +590,31 @@ FMCPToolResult FMCPTool_GameplayDebug::ExecuteSequenceStatus(const TSharedRef<FJ
 	Data->SetNumberField(TEXT("total_steps"), Status.TotalSteps);
 	Data->SetNumberField(TEXT("captured_frames"), Status.CapturedFrames);
 
+	// MACH-147: verdict is "unverified" whenever the sequence had zero expect steps — it must
+	// never read as "pass" for having asserted nothing.
+	Data->SetStringField(TEXT("verdict"), Status.Verdict.IsEmpty() ? TEXT("unverified") : Status.Verdict);
+
+	TArray<TSharedPtr<FJsonValue>> AssertionsArray;
+	for (const FPIEAssertionResult& A : Status.Assertions)
+	{
+		TSharedPtr<FJsonObject> AObj = MakeShared<FJsonObject>();
+		AObj->SetStringField(TEXT("label"), A.Label);
+		AObj->SetStringField(TEXT("metric"), A.Metric);
+		AObj->SetStringField(TEXT("op"), A.Op);
+		AObj->SetNumberField(TEXT("threshold"), A.Threshold);
+		AObj->SetNumberField(TEXT("measured"), A.Measured);
+		AObj->SetStringField(TEXT("result"), A.bPassed ? TEXT("pass") : TEXT("fail"));
+		AssertionsArray.Add(MakeShared<FJsonValueObject>(AObj));
+	}
+	Data->SetArrayField(TEXT("assertions"), AssertionsArray);
+
+	TArray<TSharedPtr<FJsonValue>> WarningsArray;
+	for (const FString& W : Status.Warnings)
+	{
+		WarningsArray.Add(MakeShared<FJsonValueString>(W));
+	}
+	Data->SetArrayField(TEXT("warnings"), WarningsArray);
+
 	if (!Status.ErrorMessage.IsEmpty())
 	{
 		Data->SetStringField(TEXT("error"), Status.ErrorMessage);
@@ -608,8 +633,8 @@ FMCPToolResult FMCPTool_GameplayDebug::ExecuteSequenceStatus(const TSharedRef<FJ
 	}
 
 	return FMCPToolResult::Success(
-		FString::Printf(TEXT("Sequence %s: step %d/%d, %d frames captured"),
-			*StateStr, Status.CurrentStep, Status.TotalSteps, Status.CapturedFrames),
+		FString::Printf(TEXT("Sequence %s: step %d/%d, %d frames captured, verdict=%s"),
+			*StateStr, Status.CurrentStep, Status.TotalSteps, Status.CapturedFrames, *Data->GetStringField(TEXT("verdict"))),
 		Data);
 }
 
@@ -670,7 +695,9 @@ FMCPToolResult FMCPTool_GameplayDebug::ExecuteRunSequence(const TSharedRef<FJson
 			auto ApplyFileDefault = [&](const FString& Key) {
 				if (!Params->HasField(Key) && FileRoot->HasField(Key))
 				{
-					Params->SetField(Key, FileRoot->Values.FindRef(Key));
+					// Go through TryGetField rather than indexing Values directly: 5.8 changed the
+					// map's key type, so a direct FindRef only compiles on one engine version.
+					Params->SetField(Key, FileRoot->TryGetField(Key));
 				}
 			};
 			ApplyFileDefault(TEXT("name"));
@@ -736,9 +763,17 @@ FMCPToolResult FMCPTool_GameplayDebug::ExecuteRunSequence(const TSharedRef<FJson
 		{
 			Step.Type = EPIEStepType::InputTape;
 		}
+		else if (TypeStr == TEXT("mark"))
+		{
+			Step.Type = EPIEStepType::Mark;
+		}
+		else if (TypeStr == TEXT("expect"))
+		{
+			Step.Type = EPIEStepType::Expect;
+		}
 		else
 		{
-			return FMCPToolResult::Error(FString::Printf(TEXT("Step %d: unknown type '%s'. Valid: input, hold, capture, console, input_tape"), i, *TypeStr));
+			return FMCPToolResult::Error(FString::Printf(TEXT("Step %d: unknown type '%s'. Valid: input, hold, capture, console, input_tape, mark, expect"), i, *TypeStr));
 		}
 
 		double DelayDouble = 0.0;
@@ -829,6 +864,51 @@ FMCPToolResult FMCPTool_GameplayDebug::ExecuteRunSequence(const TSharedRef<FJson
 			Step.Command = Cmd;
 		}
 
+		if (Step.Type == EPIEStepType::Mark)
+		{
+			FString MarkName;
+			if (!(*StepObj)->TryGetStringField(TEXT("name"), MarkName) || MarkName.IsEmpty())
+			{
+				return FMCPToolResult::Error(FString::Printf(TEXT("Step %d (mark): missing 'name' field"), i));
+			}
+			Step.MarkName = MarkName;
+		}
+
+		if (Step.Type == EPIEStepType::Expect)
+		{
+			FString FromMark;
+			if (!(*StepObj)->TryGetStringField(TEXT("from"), FromMark) || FromMark.IsEmpty())
+			{
+				return FMCPToolResult::Error(FString::Printf(TEXT("Step %d (expect): missing 'from' field"), i));
+			}
+			Step.MarkName = FromMark;
+
+			FString Metric;
+			if (!(*StepObj)->TryGetStringField(TEXT("metric"), Metric) || Metric.IsEmpty())
+			{
+				return FMCPToolResult::Error(FString::Printf(TEXT("Step %d (expect): missing 'metric' field"), i));
+			}
+			Step.Metric = Metric;
+
+			FString Op;
+			if (!(*StepObj)->TryGetStringField(TEXT("op"), Op) || Op.IsEmpty())
+			{
+				return FMCPToolResult::Error(FString::Printf(TEXT("Step %d (expect): missing 'op' field"), i));
+			}
+			Step.Op = Op;
+
+			double ThresholdDouble = 0.0;
+			(*StepObj)->TryGetNumberField(TEXT("value"), ThresholdDouble);
+			Step.Threshold = static_cast<float>(ThresholdDouble);
+
+			FString Label;
+			if (!(*StepObj)->TryGetStringField(TEXT("label"), Label) || Label.IsEmpty())
+			{
+				Label = FString::Printf(TEXT("expect_%d_%s_%s"), i, *Metric, *Op);
+			}
+			Step.Label = Label;
+		}
+
 		CumulativeDelayMs += Step.DelayMs;
 		float StepCompletionMs = CumulativeDelayMs;
 		if (Step.Type == EPIEStepType::Hold)
@@ -900,7 +980,12 @@ FMCPToolResult FMCPTool_GameplayDebug::ExecuteRunSequence(const TSharedRef<FJson
 		}
 	}
 	Data->SetStringField(TEXT("manifest_path"), OutputDir / TEXT("manifest.json"));
-	Data->SetStringField(TEXT("note"), TEXT("Sequence running autonomously. Sleep for estimated_duration_ms + margin, then read manifest.json."));
+	Data->SetStringField(TEXT("note"), TEXT(
+		"Sequence running autonomously. Sleep for estimated_duration_ms + margin, then read manifest.json. "
+		"manifest.json now carries 'verdict' (pass/fail/unverified — unverified means the sequence had zero "
+		"'expect' steps, i.e. nothing was actually asserted), 'assertions' (per-expect-step results), and "
+		"'warnings' (e.g. an action with no mapping in any applied IMC). A steps_executed count with error=null "
+		"is NOT proof of effect on its own — check verdict."));
 
 	return FMCPToolResult::Success(
 		FString::Printf(TEXT("run_sequence '%s' started: %d steps, est %dms, output=%s"), *Name, Steps.Num(), EstimatedDurationMs, *OutputDir),

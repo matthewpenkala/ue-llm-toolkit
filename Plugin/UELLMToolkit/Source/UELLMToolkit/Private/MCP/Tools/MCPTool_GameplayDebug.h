@@ -26,12 +26,22 @@ public:
 			"**Atomic Sequence (preferred workflow):**\n"
 			"- 'run_sequence': Single call that starts PIE, runs timed steps, captures to disk, writes manifest, stops PIE.\n"
 			"  Returns immediately with output_dir + estimated_duration_ms. Sleep, then read manifest.json + captures.\n"
-			"  Steps: [{\"type\":\"input|hold|capture|console|input_tape\", \"delay_ms\":N, ...}]\n"
+			"  Steps: [{\"type\":\"input|hold|capture|console|input_tape|mark|expect\", \"delay_ms\":N, ...}]\n"
 			"  - input: single-frame inject. Fields: action, value_x/y/z\n"
 			"  - hold: continuous inject for duration. Fields: action, value_x/y/z, duration_ms\n"
 			"  - input_tape: per-frame value injection at 60fps. Fields: action, values (array of [x,y] or numbers). Zero gaps.\n"
 			"  - capture: screenshot to disk. Fields: name (becomes {name}.jpg)\n"
 			"  - console: execute console command mid-sequence. Fields: command (e.g. \"stat fps\")\n"
+			"  - mark: record a named snapshot of pawn_pos/pawn_rot/control_rot for later comparison. Fields: name.\n"
+			"  - expect: assert a metric changed (or didn't) since a mark. THIS IS THE GUARDRAIL — a run with zero\n"
+			"    expect steps reports manifest verdict=\"unverified\" (never \"pass\"): steps_executed/error=null alone\n"
+			"    is not proof anything happened. Fields: from (mark name), metric (pawn_pos|pawn_pos_z|pawn_rot|\n"
+			"    control_rot), op (delta_gt|delta_lt|unchanged|changed), value (threshold), label (optional).\n"
+			"    Example: {\"type\":\"mark\",\"name\":\"pre_walk\"}, then later\n"
+			"    {\"type\":\"expect\",\"from\":\"pre_walk\",\"metric\":\"pawn_pos\",\"op\":\"delta_gt\",\"value\":100.0,\n"
+			"    \"label\":\"walk_forward_moves_pawn\"}. An expect referencing a mark that was never recorded FAILS\n"
+			"    (never silently skips). manifest.json also has 'warnings[]' for actions with no IMC mapping\n"
+			"    (a soft warning, not a hard failure — injecting into a bound-but-unmapped action is legal).\n"
 			"  delay_ms is cumulative from previous step start.\n\n"
 			"PIE Lifecycle (manual):\n"
 			"- 'start_pie': Start a Play-In-Editor session\n"
@@ -79,7 +89,9 @@ public:
 			FMCPToolParameter(TEXT("steps"), TEXT("array"),
 				TEXT("run_sequence steps: [{\"type\":\"input\",\"delay_ms\":0,\"action\":\"/Game/...\"},"
 					"{\"type\":\"hold\",\"delay_ms\":0,\"action\":\"/Game/...\",\"duration_ms\":500},"
-					"{\"type\":\"capture\",\"delay_ms\":100,\"name\":\"idle\"}]"), false),
+					"{\"type\":\"capture\",\"delay_ms\":100,\"name\":\"idle\"},"
+					"{\"type\":\"mark\",\"name\":\"pre_walk\"},"
+					"{\"type\":\"expect\",\"from\":\"pre_walk\",\"metric\":\"pawn_pos\",\"op\":\"delta_gt\",\"value\":100.0,\"label\":\"walk_moves_pawn\"}]"), false),
 			FMCPToolParameter(TEXT("settle_ms"), TEXT("number"),
 				TEXT("run_sequence: ms to wait after PIE starts before first step (default: 500)"), false),
 			FMCPToolParameter(TEXT("sequence"), TEXT("array"),
