@@ -36,7 +36,7 @@ Load both when needed. They don't overlap.
 
 ## Project-Specific Domains
 
-Run `prep one time init` to generate project domain files. The LLM reads the full procedure from `Plugins/UELLMToolkit/Resources/prep-init-guide.md` and follows it — scanning your project with plugin tools and writing 4 concise domain files to `domains/` in your project root:
+Run `prep one time init` to generate project domain files. The procedure in `Plugins/UELLMToolkit/Resources/prep-init-guide.md` scans your project with plugin tools and writes four files. New projects use `Docs/UnrealClaude/`. Existing projects can keep their `domains/` directory.
 
 - **code.md** — class hierarchy, module structure, export macro, key headers
 - **blueprints.md** — player AnimBP deep-dive, BP inventory, blend spaces
@@ -49,7 +49,7 @@ Re-run after major project changes to refresh. Add your own domain files (e.g., 
 
 When loading a domain (e.g., `domain_code`), both layers are concatenated:
 1. **Plugin domain** (general UE 5.7 patterns) — `Resources/domains/code.md`
-2. **Project domain** (your specific project) — `<project>/domains/code.md`
+2. **Project domain** (your specific project) — `<project>/Docs/UnrealClaude/code.md`, or `<project>/domains/code.md` when the former is absent.
 
 Project-only domains (no plugin counterpart) are discovered dynamically.
 

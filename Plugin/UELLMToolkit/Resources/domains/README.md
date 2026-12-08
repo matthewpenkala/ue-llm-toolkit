@@ -47,14 +47,14 @@ Read domains/code.md
 The domain system supports two layers:
 
 ```
-Plugin domains (general UE 5.7)        Project domains (your project)
-Resources/domains/code.md         +    MyProject/domains/code.md
-Resources/domains/blueprints.md   +    MyProject/domains/blueprints.md
-Resources/domains/assets.md       +    MyProject/domains/assets.md
-                                       MyProject/domains/combat.md  ← user-created
+Plugin domains (general UE 5.7)        Project domains (new project layout)
+Resources/domains/code.md         +    MyProject/Docs/UnrealClaude/code.md
+Resources/domains/blueprints.md   +    MyProject/Docs/UnrealClaude/blueprints.md
+Resources/domains/assets.md       +    MyProject/Docs/UnrealClaude/assets.md
+                                       MyProject/Docs/UnrealClaude/combat.md
 ```
 
-When loading a domain category, both files are concatenated (plugin general first, then project-specific). User-created domains with no plugin counterpart are discovered dynamically.
+Load the plugin domain first, then load the project file from `Docs/UnrealClaude/` or its counterpart in `domains/`. A project can also define its own domains, such as `combat.md`.
 
 ### Generating Project Domains
 
@@ -63,4 +63,4 @@ Tell your AI:
 prep one time init
 ```
 
-The LLM reads the scan procedure from `Plugins/UELLMToolkit/Resources/prep-init-guide.md` and follows it — exploring your project with plugin tools and writing 4 domain files (code, blueprints, assets, debug) to `domains/` in your project root. Requires the editor running with the plugin loaded. Re-run after major project changes. See `domains/meta.md` for details.
+The scan procedure in `Plugins/UELLMToolkit/Resources/prep-init-guide.md` writes four domain files (code, blueprints, assets, debug) to `Docs/UnrealClaude/` for new projects and preserves the `domains/` layout in existing projects. Run it with the editor and plugin loaded. Re-run after major project changes.
