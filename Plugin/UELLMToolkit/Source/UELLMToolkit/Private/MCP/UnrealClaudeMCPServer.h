@@ -36,7 +36,10 @@ public:
 
 private:
 	/** Setup HTTP routes */
-	void SetupRoutes();
+	bool SetupRoutes();
+	void UnbindRoutes();
+
+	bool IsLocalRequest(const FHttpServerRequest& Request) const;
 
 	/** Handle GET /mcp/tools - List all available tools */
 	bool HandleListTools(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete);

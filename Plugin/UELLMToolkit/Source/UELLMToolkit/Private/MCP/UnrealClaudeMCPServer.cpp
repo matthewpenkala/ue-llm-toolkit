@@ -8,11 +8,11 @@
 #include "IHttpRouter.h"
 #include "HttpServerRequest.h"
 #include "HttpServerResponse.h"
+#include "IPAddress.h"
+#include "Interfaces/IPluginManager.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
-#include "Async/Async.h"
-#include "HAL/Event.h"
 
 FUnrealClaudeMCPServer::FUnrealClaudeMCPServer()
 	: bIsRunning(false)
@@ -36,22 +36,22 @@ bool FUnrealClaudeMCPServer::Start(uint32 Port)
 
 	ServerPort = Port;
 
-	// Get or start the HTTP server module
 	FHttpServerModule& HttpServerModule = FHttpServerModule::Get();
-
-	// Start listening on the specified port
-	HttpRouter = HttpServerModule.GetHttpRouter(ServerPort);
+	// Bind failures can only be reported after the module enables its listeners.
+	HttpServerModule.StartAllListeners();
+	HttpRouter = HttpServerModule.GetHttpRouter(ServerPort, /*bFailOnBindFailure=*/true);
 	if (!HttpRouter.IsValid())
 	{
 		UE_LOG(LogUnrealClaude, Error, TEXT("Failed to get HTTP router for port %d"), ServerPort);
 		return false;
 	}
 
-	// Setup routes
-	SetupRoutes();
-
-	// Start the listeners
-	HttpServerModule.StartAllListeners();
+	if (!SetupRoutes())
+	{
+		UE_LOG(LogUnrealClaude, Error, TEXT("Could not register toolkit routes on port %u"), ServerPort);
+		UnbindRoutes();
+		return false;
+	}
 
 	bIsRunning = true;
 
@@ -82,34 +82,26 @@ void FUnrealClaudeMCPServer::Stop()
 		ToolRegistry->StopTaskQueue();
 	}
 
-	// Unbind routes
-	if (HttpRouter.IsValid())
-	{
-		if (ListToolsHandle.IsValid())
-		{
-			HttpRouter->UnbindRoute(ListToolsHandle);
-		}
-		if (ExecuteToolHandle.IsValid())
-		{
-			HttpRouter->UnbindRoute(ExecuteToolHandle);
-		}
-		if (StatusHandle.IsValid())
-		{
-			HttpRouter->UnbindRoute(StatusHandle);
-		}
-	}
-
+	UnbindRoutes();
 	bIsRunning = false;
 	UE_LOG(LogUnrealClaude, Log, TEXT("MCP Server stopped"));
 }
 
-void FUnrealClaudeMCPServer::SetupRoutes()
+void FUnrealClaudeMCPServer::UnbindRoutes()
 {
-	if (!HttpRouter.IsValid())
+	for (FHttpRouteHandle* Handle : { &ListToolsHandle, &ExecuteToolHandle, &StatusHandle })
 	{
-		return;
+		if (Handle->IsValid())
+		{
+			HttpRouter->UnbindRoute(*Handle);
+			Handle->Reset();
+		}
 	}
+	HttpRouter.Reset();
+}
 
+bool FUnrealClaudeMCPServer::SetupRoutes()
+{
 	// GET /mcp/tools - List all available tools
 	ListToolsHandle = HttpRouter->BindRoute(
 		FHttpPath(TEXT("/mcp/tools")),
@@ -130,10 +122,51 @@ void FUnrealClaudeMCPServer::SetupRoutes()
 		EHttpServerRequestVerbs::VERB_GET,
 		FHttpRequestHandler::CreateRaw(this, &FUnrealClaudeMCPServer::HandleStatus)
 	);
+	return ListToolsHandle.IsValid() && ExecuteToolHandle.IsValid() && StatusHandle.IsValid();
+}
+
+bool FUnrealClaudeMCPServer::IsLocalRequest(const FHttpServerRequest& Request) const
+{
+	if (!Request.PeerAddress.IsValid() || Request.Headers.Contains(TEXT("origin"))
+		|| Request.Headers.Contains(TEXT("sec-fetch-site")))
+	{
+		return false;
+	}
+
+	const TArray<uint8> Address = Request.PeerAddress->GetRawIp();
+	static const TArray<uint8> IPv6Loopback = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
+	static const TArray<uint8> MappedLoopback = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 127, 0, 0, 1 };
+	if (!(Address.Num() == 4 && Address[0] == 127) && Address != IPv6Loopback && Address != MappedLoopback)
+	{
+		return false;
+	}
+
+	const TArray<FString>* Hosts = Request.Headers.Find(TEXT("host"));
+	if (!Hosts || Hosts->Num() != 1)
+	{
+		return false;
+	}
+
+	const FString Authority = (*Hosts)[0].TrimStartAndEnd();
+	const FString PortSuffix = FString::Printf(TEXT(":%u"), ServerPort);
+	for (const TCHAR* Host : { TEXT("localhost"), TEXT("127.0.0.1"), TEXT("[::1]") })
+	{
+		if (Authority == Host || Authority == FString(Host) + PortSuffix)
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 bool FUnrealClaudeMCPServer::HandleListTools(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
 {
+	if (!IsLocalRequest(Request))
+	{
+		OnComplete(CreateErrorResponse(TEXT("The toolkit accepts native clients on loopback only"), EHttpServerResponseCodes::Forbidden));
+		return true;
+	}
+
 	TSharedPtr<FJsonObject> ResponseJson = MakeShared<FJsonObject>();
 
 	TArray<TSharedPtr<FJsonValue>> ToolsArray;
@@ -188,6 +221,12 @@ bool FUnrealClaudeMCPServer::HandleListTools(const FHttpServerRequest& Request, 
 
 bool FUnrealClaudeMCPServer::HandleExecuteTool(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
 {
+	if (!IsLocalRequest(Request))
+	{
+		OnComplete(CreateErrorResponse(TEXT("The toolkit accepts native clients on loopback only"), EHttpServerResponseCodes::Forbidden));
+		return true;
+	}
+
 	// Extract tool name from path: /mcp/tool/{name}
 	FString RelativePath = Request.RelativePath.GetPath();
 
@@ -217,20 +256,30 @@ bool FUnrealClaudeMCPServer::HandleExecuteTool(const FHttpServerRequest& Request
 	if (Request.Body.Num() > UnrealClaudeConstants::MCPServer::MaxRequestBodySize)
 	{
 		UE_LOG(LogUnrealClaude, Warning, TEXT("Request body too large: %d bytes (max %d)"), Request.Body.Num(), UnrealClaudeConstants::MCPServer::MaxRequestBodySize);
-		OnComplete(CreateErrorResponse(TEXT("Request body too large"), EHttpServerResponseCodes::BadRequest));
+		OnComplete(CreateErrorResponse(TEXT("Request body too large"), EHttpServerResponseCodes::RequestTooLarge));
 		return true;
 	}
 	if (Request.Body.Num() > 0)
 	{
-		// Ensure null-termination for safe string conversion
-		TArray<uint8> NullTerminatedBody = Request.Body;
-		NullTerminatedBody.Add(0);
-		FString BodyString = UTF8_TO_TCHAR(reinterpret_cast<const char*>(NullTerminatedBody.GetData()));
+		const TArray<FString>* ContentTypes = Request.Headers.Find(TEXT("content-type"));
+		const FString ContentType = ContentTypes && ContentTypes->Num() == 1 ? (*ContentTypes)[0] : FString();
+		FString MediaType;
+		if (!ContentType.Split(TEXT(";"), &MediaType, nullptr))
+		{
+			MediaType = ContentType;
+		}
+		if (!MediaType.TrimStartAndEnd().Equals(TEXT("application/json"), ESearchCase::IgnoreCase))
+		{
+			OnComplete(CreateErrorResponse(TEXT("Send a JSON body with Content-Type: application/json"), EHttpServerResponseCodes::UnsupportedMedia));
+			return true;
+		}
 
+		const FUTF8ToTCHAR Characters(reinterpret_cast<const ANSICHAR*>(Request.Body.GetData()), Request.Body.Num());
+		const FString BodyString(Characters.Length(), Characters.Get());
 		TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(BodyString);
 		if (!FJsonSerializer::Deserialize(Reader, ParamsJson) || !ParamsJson.IsValid())
 		{
-			UE_LOG(LogUnrealClaude, Warning, TEXT("Failed to parse JSON body: %s"), *BodyString);
+			UE_LOG(LogUnrealClaude, Warning, TEXT("Rejected invalid JSON request body"));
 			OnComplete(CreateErrorResponse(TEXT("Invalid JSON body"), EHttpServerResponseCodes::BadRequest));
 			return true;
 		}
@@ -247,42 +296,7 @@ bool FUnrealClaudeMCPServer::HandleExecuteTool(const FHttpServerRequest& Request
 		return true;
 	}
 
-	// Tool execution must happen on the game thread (UObject/Blueprint access).
-	// The HTTP server dispatches handlers on a listener thread, so we need to
-	// bounce to the game thread and block until the result is ready.
-	FMCPToolResult Result;
-	if (IsInGameThread())
-	{
-		Result = ToolRegistry->ExecuteTool(ToolName, ParamsJson.ToSharedRef());
-	}
-	else
-	{
-		TSharedPtr<FMCPToolRegistry> Registry = ToolRegistry;
-		TSharedRef<FJsonObject> ParamsRef = ParamsJson.ToSharedRef();
-		FEvent* CompletionEvent = FPlatformProcess::GetSynchEventFromPool(true);
-		if (!CompletionEvent)
-		{
-			Result = FMCPToolResult::Error(TEXT("Failed to allocate sync event"));
-		}
-		else
-		{
-			AsyncTask(ENamedThreads::GameThread, [Registry, ToolName, ParamsRef, &Result, CompletionEvent]()
-			{
-				Result = Registry->ExecuteTool(ToolName, ParamsRef);
-				CompletionEvent->Trigger();
-			});
-
-			const bool bSignaled = CompletionEvent->Wait(UnrealClaudeConstants::MCPServer::GameThreadTimeoutMs);
-			FPlatformProcess::ReturnSynchEventToPool(CompletionEvent);
-
-			if (!bSignaled)
-			{
-				Result = FMCPToolResult::Error(FString::Printf(
-					TEXT("Tool '%s' execution timed out after %d seconds"),
-					*ToolName, UnrealClaudeConstants::MCPServer::GameThreadTimeoutMs / 1000));
-			}
-		}
-	}
+	const FMCPToolResult Result = ToolRegistry->ExecuteTool(ToolName, ParamsJson.ToSharedRef());
 
 	// Build response
 	TSharedPtr<FJsonObject> ResponseJson = MakeShared<FJsonObject>();
@@ -305,11 +319,21 @@ bool FUnrealClaudeMCPServer::HandleExecuteTool(const FHttpServerRequest& Request
 
 bool FUnrealClaudeMCPServer::HandleStatus(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
 {
+	if (!IsLocalRequest(Request))
+	{
+		OnComplete(CreateErrorResponse(TEXT("The toolkit accepts native clients on loopback only"), EHttpServerResponseCodes::Forbidden));
+		return true;
+	}
+
 	TSharedPtr<FJsonObject> ResponseJson = MakeShared<FJsonObject>();
 
 	ResponseJson->SetStringField(TEXT("status"), TEXT("running"));
 	ResponseJson->SetNumberField(TEXT("port"), ServerPort);
-	ResponseJson->SetStringField(TEXT("version"), TEXT("1.0.0"));
+	ResponseJson->SetNumberField(TEXT("processId"), FPlatformProcess::GetCurrentProcessId());
+	if (const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("UELLMToolkit")))
+	{
+		ResponseJson->SetStringField(TEXT("version"), Plugin->GetDescriptor().VersionName);
+	}
 	ResponseJson->SetNumberField(TEXT("toolCount"), ToolRegistry.IsValid() ? ToolRegistry->GetAllTools().Num() : 0);
 
 	// Add list of available tools
@@ -344,10 +368,8 @@ TUniquePtr<FHttpServerResponse> FUnrealClaudeMCPServer::CreateJsonResponse(const
 	TUniquePtr<FHttpServerResponse> Response = FHttpServerResponse::Create(JsonContent, TEXT("application/json"));
 	Response->Code = Code;
 
-	// Add CORS headers - restricted to localhost for security
-	Response->Headers.Add(TEXT("Access-Control-Allow-Origin"), { TEXT("http://localhost") });
-	Response->Headers.Add(TEXT("Access-Control-Allow-Methods"), { TEXT("GET, POST, OPTIONS") });
-	Response->Headers.Add(TEXT("Access-Control-Allow-Headers"), { TEXT("Content-Type") });
+	Response->Headers.Add(TEXT("Cache-Control"), { TEXT("no-store") });
+	Response->Headers.Add(TEXT("X-Content-Type-Options"), { TEXT("nosniff") });
 
 	return Response;
 }
