@@ -13,6 +13,7 @@ from pathlib import Path
 
 REQUEST_ENV = "UE_TOOLKIT_RENDER_REQUEST"
 ASSET_PATH = re.compile(r"^/(?:[\w-]+/)+[\w-]+\.[\w-]+$")
+FRAME_NAME = re.compile(r"review_(?:FinalImage\.)?(-?[0-9]+)_([0-9]+)\.png")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 PNG_END = b"\x00\x00\x00\x00IEND\xaeB\x60\x82"
 
@@ -52,19 +53,26 @@ class ReviewRequest:
             raise ValueError("project_file must identify an existing .uproject")
         if not data["run_dir"].parent.is_dir():
             raise ValueError("run_dir's parent directory must already exist")
+        if any(brace in str(data["run_dir"].resolve()) for brace in "{}"):
+            raise ValueError("run_dir must not contain braces that MRQ interprets as filename tokens")
         return cls(**data)
 
 
-def verify_frames(paths, frames_dir: Path, expected_count: int):
-    """Verify unique, complete-looking beauty PNGs from this run's native result."""
+def verify_frames(paths, frames_dir: Path, start_frame: int, end_frame_exclusive: int):
+    """Verify this run's beauty PNGs cover the requested source frames exactly."""
     entries = {}
     for filename in paths:
         path = Path(filename).resolve(strict=True)
-        if not path.is_relative_to(frames_dir) or path.suffix.lower() != ".png":
+        if path.parent != frames_dir or path.suffix.lower() != ".png":
             raise ValueError(f"MRQ reported a file outside the requested PNG output: {filename}")
-        relative_path = path.relative_to(frames_dir).as_posix()
-        if relative_path in entries:
-            raise ValueError(f"MRQ reported the same frame path twice: {filename}")
+        match = FRAME_NAME.fullmatch(path.name)
+        if not match:
+            raise ValueError(f"Unexpected beauty frame filename: {filename}")
+        frame_number, ordinal = (int(part) for part in match.groups())
+        if not start_frame <= frame_number < end_frame_exclusive or ordinal != frame_number - start_frame:
+            raise ValueError(f"MRQ output does not match the requested source frame range: {filename}")
+        if frame_number in entries:
+            raise ValueError(f"MRQ reported source frame {frame_number} twice: {filename}")
         with path.open("rb") as frame:
             header = frame.read(24)
             if len(header) != 24 or header[:16] != PNG_SIGNATURE + b"\x00\x00\x00\x0dIHDR":
@@ -73,10 +81,11 @@ def verify_frames(paths, frames_dir: Path, expected_count: int):
             frame.seek(-len(PNG_END), os.SEEK_END)
             if not width or not height or frame.read() != PNG_END:
                 raise ValueError(f"Incomplete PNG: {filename}")
-        entries[relative_path] = {"path": f"frames/{relative_path}", "width": width, "height": height}
+        entries[frame_number] = {"path": f"frames/{path.name}", "width": width, "height": height}
+    expected_count = end_frame_exclusive - start_frame
     if len(entries) != expected_count:
         raise ValueError(f"Expected {expected_count} beauty frames, verified {len(entries)}")
-    return [entries[name] for name in sorted(entries)]
+    return [entries[frame] for frame in sorted(entries)]
 
 
 class ReviewRender:
@@ -118,13 +127,18 @@ class ReviewRender:
 
         png = config.find_or_add_setting_by_class(ue.MoviePipelineImageSequenceOutput_PNG, True)
         for setting in config.get_all_settings():
-            if isinstance(setting, ue.MoviePipelineOutputBase) and setting != png:
+            if setting != png and isinstance(
+                setting, (ue.MoviePipelineOutputBase, ue.MoviePipelineCommandLineEncoder)
+            ):
                 setting.set_is_enabled(False)
         png.set_is_enabled(True)
 
         output = config.find_or_add_setting_by_class(ue.MoviePipelineOutputSetting)
         output.output_directory = ue.DirectoryPath(str(self.frames_dir))
-        output.file_name_format = "{shot_name}/{frame_number}"
+        # Including both tokens keeps MRQ from silently substituting job-relative
+        # numbers for source numbers when the sequence uses time dilation.
+        output.file_name_format = "review_{frame_number}_{frame_number_rel}"
+        output.frame_number_offset = 0
         output.override_existing_output = False
         output.use_custom_frame_rate = False
         output.use_custom_playback_range = True
@@ -161,8 +175,10 @@ class ReviewRender:
                 raise RuntimeError(self.job_failure)
             if not success or self.frame_paths is None:
                 raise RuntimeError("MRQ did not deliver a successful job result")
-            expected_count = self.request.end_frame_exclusive - self.request.start_frame
-            frames = verify_frames(self.frame_paths, self.frames_dir, expected_count)
+            frames = verify_frames(
+                self.frame_paths, self.frames_dir,
+                self.request.start_frame, self.request.end_frame_exclusive,
+            )
         except Exception as error:
             self.finish(error=str(error))
         else:

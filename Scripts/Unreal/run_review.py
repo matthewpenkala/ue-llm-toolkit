@@ -81,10 +81,14 @@ def run_snapshot(editor: Path, request_file: Path, timeout: int, *, local_ddc: b
         detail = result.get("error", "Missing successful render status")
         raise RuntimeError(f"Review failed (Unreal exit {exit_code}): {detail}. See {manifest}")
 
+    frames = result.get("frames")
+    if not isinstance(frames, list) or any(
+        not isinstance(frame, dict) or not isinstance(frame.get("path"), str) for frame in frames
+    ):
+        raise RuntimeError(f"Review manifest has an invalid frame inventory: {manifest}")
     frames_dir = (request.run_dir / "frames").resolve(strict=True)
-    paths = [request.run_dir / frame["path"] for frame in result["frames"]]
-    expected_count = request.end_frame_exclusive - request.start_frame
-    if verify_frames(paths, frames_dir, expected_count) != result["frames"]:
+    paths = [request.run_dir / frame["path"] for frame in frames]
+    if verify_frames(paths, frames_dir, request.start_frame, request.end_frame_exclusive) != frames:
         raise RuntimeError(f"Review frames do not match the manifest: {manifest}")
     return manifest
 

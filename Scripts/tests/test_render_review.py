@@ -1,5 +1,6 @@
 import json
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -68,29 +69,43 @@ class ReviewTests(unittest.TestCase):
             ({"start_frame": True}, "32-bit integer"),
             ({"start_frame": 2}, "greater"),
             ({"run_dir": "relative"}, "absolute"),
+            ({"run_dir": str(self.root / "{sequence_name}")}, "braces"),
         ):
             with self.subTest(overrides=overrides), self.assertRaisesRegex(ValueError, error):
                 ReviewRequest.read(self.write_request(**overrides))
 
     def test_only_complete_unique_frames_inside_the_run_count(self):
-        shot = self.frames / "shot"
-        shot.mkdir()
-        frame = shot / "0001.png"
+        frame = self.frames / "review_0001_0000.png"
         frame.write_bytes(one_pixel_png())
-        self.assertEqual(verify_frames([frame], self.frames, 1), [
-            {"path": "frames/shot/0001.png", "width": 1, "height": 1},
+        self.assertEqual(verify_frames([frame], self.frames, 1, 2), [
+            {"path": "frames/review_0001_0000.png", "width": 1, "height": 1},
         ])
-        with self.assertRaisesRegex(ValueError, "frame path twice"):
-            verify_frames([frame, frame], self.frames, 2)
+        with self.assertRaisesRegex(ValueError, "source frame 1 twice"):
+            verify_frames([frame, frame], self.frames, 1, 3)
         with self.assertRaisesRegex(ValueError, "Expected 2 beauty frames"):
-            verify_frames([frame], self.frames, 2)
-        outside = self.root / "old.png"
+            verify_frames([frame], self.frames, 1, 3)
+        outside = self.root / frame.name
         outside.write_bytes(one_pixel_png())
         with self.assertRaisesRegex(ValueError, "outside"):
-            verify_frames([outside], self.frames, 1)
+            verify_frames([outside], self.frames, 1, 2)
         frame.write_bytes(one_pixel_png()[:-4])
         with self.assertRaisesRegex(ValueError, "Incomplete PNG"):
-            verify_frames([frame], self.frames, 1)
+            verify_frames([frame], self.frames, 1, 2)
+
+    def test_frames_must_match_the_source_range_and_zero_based_order(self):
+        filenames = ["review_-0001_0000.png", "review_FinalImage.0000_0001.png"]
+        frames = [self.frames / filename for filename in filenames]
+        for frame in frames:
+            frame.write_bytes(one_pixel_png())
+
+        verified = verify_frames(reversed(frames), self.frames, -1, 1)
+        self.assertEqual([Path(frame["path"]).name for frame in verified], filenames)
+        with self.assertRaisesRegex(ValueError, "requested source frame range"):
+            verify_frames(frames, self.frames, 0, 2)
+        wrong_ordinal = self.frames / "review_0000_0000.png"
+        frames[1].rename(wrong_ordinal)
+        with self.assertRaisesRegex(ValueError, "requested source frame range"):
+            verify_frames([frames[0], wrong_ordinal], self.frames, -1, 1)
 
     def test_launcher_rejects_existing_run_before_opening_editor(self):
         request_file = self.write_request()
@@ -118,3 +133,36 @@ class ReviewTests(unittest.TestCase):
             popen.return_value.wait.side_effect = exited
             with self.assertRaisesRegex(RuntimeError, "does not match this editor process"):
                 run(Path(sys.executable), request_file, 10, local_ddc=False)
+
+    def test_success_manifest_requires_a_frame_inventory(self):
+        request_file = self.write_request()
+        request = ReviewRequest.read(request_file)
+
+        def write_incomplete_manifest(*, timeout):
+            request.run_dir.mkdir()
+            manifest = {
+                key: getattr(request, key)
+                for key in ("map", "sequence", "preset", "start_frame", "end_frame_exclusive")
+            }
+            manifest.update(
+                schema_version=1, editor_pid=1234, project_file=str(self.project),
+                status="succeeded", frames=[{}],
+            )
+            (request.run_dir / "review.json").write_text(json.dumps(manifest), encoding="utf-8")
+            return 0
+
+        with patch("run_review.subprocess.Popen") as popen:
+            popen.return_value.pid = 1234
+            popen.return_value.wait.side_effect = write_incomplete_manifest
+            with self.assertRaisesRegex(RuntimeError, "invalid frame inventory"):
+                run(Path(sys.executable), request_file, 10, local_ddc=False)
+
+    def test_timeout_terminates_and_reaps_the_owned_process(self):
+        request_file = self.write_request()
+        with patch("run_review.subprocess.Popen") as popen:
+            process = popen.return_value
+            process.wait.side_effect = [subprocess.TimeoutExpired("editor", 10), 1]
+            with self.assertRaises(subprocess.TimeoutExpired):
+                run(Path(sys.executable), request_file, 10, local_ddc=False)
+            process.kill.assert_called_once_with()
+            self.assertEqual(process.wait.call_count, 2)
