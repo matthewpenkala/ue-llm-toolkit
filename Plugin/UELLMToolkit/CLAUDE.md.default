@@ -165,7 +165,7 @@ Follow it step by step. The guide covers: discovery scans, player character dete
 When the user says `prep <domain>` (e.g., `prep code`, `prep blueprints + debug`), load the matching domain files:
 
 1. **Plugin domain** (general UE 5.7 patterns): `Plugins/UELLMToolkit/Resources/domains/<domain>.md`
-2. **Project domain** (project-specific): `domains/<domain>.md`
+2. **Project domain** (project-specific): `Docs/UnrealClaude/<domain>.md`, with `domains/<domain>.md` as the fallback for existing projects.
 
 Read both if they exist (plugin first, then project). For combined preps like `prep X + Y`, load all requested domains.
 
