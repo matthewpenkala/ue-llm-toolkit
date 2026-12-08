@@ -78,13 +78,11 @@ TSharedPtr<FJsonValue> FPropertySerializer::PropertyToJsonValue(FProperty* Prope
 		FScriptArrayHelper ArrayHelper(ArrayProp, ValuePtr);
 		for (int32 i = 0; i < ArrayHelper.Num(); ++i)
 		{
-			if (Ctx.IsBudgetExhausted())
+			if (!Ctx.TryConsumeProperty())
 			{
-				JsonArray.Add(MakeShared<FJsonValueString>(TEXT("_truncated")));
 				break;
 			}
 			JsonArray.Add(PropertyToJsonValue(ArrayProp->Inner, ArrayHelper.GetRawPtr(i), Ctx));
-			Ctx.PropertyCount++;
 		}
 		return MakeShared<FJsonValueArray>(JsonArray);
 	}
@@ -99,9 +97,8 @@ TSharedPtr<FJsonValue> FPropertySerializer::PropertyToJsonValue(FProperty* Prope
 			{
 				continue;
 			}
-			if (Ctx.IsBudgetExhausted())
+			if (!Ctx.TryConsumeProperty())
 			{
-				MapObj->SetBoolField(TEXT("_truncated"), true);
 				break;
 			}
 
@@ -109,7 +106,6 @@ TSharedPtr<FJsonValue> FPropertySerializer::PropertyToJsonValue(FProperty* Prope
 			MapProp->KeyProp->ExportTextItem_Direct(KeyStr, MapHelper.GetKeyPtr(i), nullptr, nullptr, PPF_None);
 			TSharedPtr<FJsonValue> ValJson = PropertyToJsonValue(MapProp->ValueProp, MapHelper.GetValuePtr(i), Ctx);
 			MapObj->SetField(KeyStr, ValJson);
-			Ctx.PropertyCount++;
 		}
 		return MakeShared<FJsonValueObject>(MapObj);
 	}
@@ -145,8 +141,14 @@ TSharedPtr<FJsonValue> FPropertySerializer::PropertyToJsonValue(FProperty* Prope
 		}
 
 		const bool bInstanced = Property->HasAnyPropertyFlags(CPF_PersistentInstance | CPF_InstancedReference);
-		if (!bInstanced || !Ctx.CanRecurse())
+		if (!bInstanced || Ctx.CurrentDepth >= Ctx.MaxDepth)
 		{
+			return MakeShared<FJsonValueString>(Obj->GetPathName());
+		}
+
+		if (Ctx.IsBudgetExhausted())
+		{
+			Ctx.bTruncated = true;
 			return MakeShared<FJsonValueString>(Obj->GetPathName());
 		}
 
@@ -167,19 +169,17 @@ TSharedPtr<FJsonValue> FPropertySerializer::PropertyToJsonValue(FProperty* Prope
 		for (TFieldIterator<FProperty> It(Obj->GetClass()); It; ++It)
 		{
 			FProperty* InnerProp = *It;
-			if (!Ctx.bIncludeNonEdit && ShouldSkipProperty(InnerProp))
+			if (ShouldSkipProperty(InnerProp, !Ctx.bIncludeNonEdit))
 			{
 				continue;
 			}
-			if (Ctx.IsBudgetExhausted())
+			if (!Ctx.TryConsumeProperty())
 			{
-				NestedObj->SetBoolField(TEXT("_truncated"), true);
 				break;
 			}
 
 			const void* InnerValuePtr = InnerProp->ContainerPtrToValuePtr<void>(Obj);
 			NestedObj->SetField(InnerProp->GetName(), PropertyToJsonValue(InnerProp, InnerValuePtr, Ctx));
-			Ctx.PropertyCount++;
 		}
 
 		Ctx.CurrentDepth--;
@@ -423,7 +423,7 @@ FPropertySerializer::FPropertyPathResult FPropertySerializer::GetPropertyByPath(
 	return Result;
 }
 
-bool FPropertySerializer::ShouldSkipProperty(FProperty* Property)
+bool FPropertySerializer::ShouldSkipProperty(FProperty* Property, bool bEditableOnly)
 {
 	if (Property->HasAnyPropertyFlags(CPF_Transient | CPF_Deprecated))
 	{
@@ -435,7 +435,7 @@ bool FPropertySerializer::ShouldSkipProperty(FProperty* Property)
 		return true;
 	}
 
-	if (!Property->HasAnyPropertyFlags(CPF_Edit | CPF_BlueprintVisible | CPF_BlueprintReadOnly))
+	if (bEditableOnly && !Property->HasAnyPropertyFlags(CPF_Edit | CPF_BlueprintVisible | CPF_BlueprintReadOnly))
 	{
 		return true;
 	}
@@ -464,7 +464,7 @@ TSharedPtr<FJsonObject> FPropertySerializer::GetCDOOverrides(UObject* CDO, UObje
 	{
 		FProperty* Property = *It;
 
-		if (bEditableOnly && ShouldSkipProperty(Property))
+		if (ShouldSkipProperty(Property, bEditableOnly))
 		{
 			continue;
 		}
@@ -486,9 +486,12 @@ TSharedPtr<FJsonObject> FPropertySerializer::GetCDOOverrides(UObject* CDO, UObje
 			}
 		}
 
-		TSharedPtr<FJsonValue> JsonVal = PropertyToJsonValue(Property, CDOValuePtr, Ctx);
-		Overrides->SetField(Property->GetName(), JsonVal);
-		Ctx.PropertyCount++;
+		if (!Ctx.TryConsumeProperty())
+		{
+			break;
+		}
+
+		Overrides->SetField(Property->GetName(), PropertyToJsonValue(Property, CDOValuePtr, Ctx));
 	}
 
 	return Overrides;

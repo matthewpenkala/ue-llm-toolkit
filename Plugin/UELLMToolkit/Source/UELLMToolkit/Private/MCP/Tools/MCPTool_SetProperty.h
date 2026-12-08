@@ -44,30 +44,19 @@ public:
 	virtual FMCPToolResult Execute(const TSharedRef<FJsonObject>& Params) override;
 
 private:
-	/** Navigate through a property path to find the target object and property.
-	 *  OutValuePtrOverride: if non-null and the final property is an array element,
-	 *  this is set to the raw element pointer (caller should use it instead of ContainerPtrToValuePtr).
-	 */
+	/** Resolve the reflected property and address of the final field or array element. */
 	bool NavigateToProperty(
 		UObject* StartObject,
 		const TArray<FString>& PathParts,
-		UObject*& OutObject,
 		FProperty*& OutProperty,
-		FString& OutError,
-		void** OutValuePtrOverride = nullptr);
+		void*& OutValuePtr,
+		FString& OutError);
 
 	/** Try to navigate into a component on an actor */
 	bool TryNavigateToComponent(
 		UObject*& CurrentObject,
 		const FString& PartName,
 		bool bIsLastPart,
-		FString& OutError);
-
-	/** Navigate into a nested object property */
-	bool NavigateIntoNestedObject(
-		UObject*& CurrentObject,
-		FProperty* Property,
-		const FString& PartName,
 		FString& OutError);
 
 	/** Set a numeric property value from JSON */

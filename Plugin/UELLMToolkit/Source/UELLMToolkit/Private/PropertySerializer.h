@@ -16,7 +16,7 @@ struct FPropertyRecursionContext
 	int32 MaxDepth = 0;
 
 	/** Total property-count cap across the whole walk. Prevents runaway expansion on dense graphs. */
-	int32 MaxProperties = 500;
+	int32 MaxProperties = MAX_int32;
 
 	/** When true, ignore the editable/blueprint-visible filter and emit everything (still skips transient/deprecated/delegates). */
 	bool bIncludeNonEdit = false;
@@ -24,10 +24,20 @@ struct FPropertyRecursionContext
 	// --- Mutable walk state ---
 	int32 CurrentDepth = 0;
 	int32 PropertyCount = 0;
+	bool bTruncated = false;
 	TSet<const UObject*> Visited;
 
 	bool IsBudgetExhausted() const { return PropertyCount >= MaxProperties; }
-	bool CanRecurse() const { return CurrentDepth < MaxDepth && !IsBudgetExhausted(); }
+	bool TryConsumeProperty()
+	{
+		if (IsBudgetExhausted())
+		{
+			bTruncated = true;
+			return false;
+		}
+		++PropertyCount;
+		return true;
+	}
 };
 
 class FPropertySerializer
@@ -46,7 +56,7 @@ public:
 		bool bSuccess = false;
 	};
 
-	/** Path-walk (legacy). Splits on '.' only; leaf serialization is single-level. */
+	/** Read a property path with single-level leaf serialization. */
 	static FPropertyPathResult GetPropertyByPath(UObject* Object, const FString& PropertyPath);
 
 	/**
@@ -60,7 +70,7 @@ public:
 	/** CDO override dump with optional recursion. */
 	static TSharedPtr<FJsonObject> GetCDOOverrides(UObject* CDO, UObject* ParentCDO, bool bEditableOnly, FPropertyRecursionContext& Ctx);
 
-	static bool ShouldSkipProperty(FProperty* Property);
+	static bool ShouldSkipProperty(FProperty* Property, bool bEditableOnly = true);
 
 private:
 	static TSharedPtr<FJsonValue> StructToJsonValue(FStructProperty* StructProp, const void* ValuePtr);

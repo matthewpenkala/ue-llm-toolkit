@@ -3,6 +3,8 @@
 #include "BlueprintGraphEditor.h"
 #include "UnrealClaudeModule.h"
 #include "Kismet2/BlueprintEditorUtils.h"
+#include "Kismet2/KismetEditorUtilities.h"
+#include "Components/ActorComponent.h"
 #include "K2Node_FunctionEntry.h"
 #include "K2Node_Event.h"
 #include "K2Node_CallFunction.h"
@@ -175,14 +177,23 @@ UEdGraphNode* FBlueprintGraphEditor::CreateNode(
 	}
 	else if (NodeType.Equals(TEXT("CustomEvent"), ESearchCase::IgnoreCase))
 	{
-		FString EventName = NodeParams.IsValid() ? NodeParams->GetStringField(TEXT("event_name")) : TEXT("");
+		FString EventName;
+		if (NodeParams.IsValid())
+		{
+			NodeParams->TryGetStringField(TEXT("event_name"), EventName);
+		}
 		Context = EventName;
 		NewNode = CreateCustomEventNode(Graph, EventName, NodeParams, PosX, PosY, OutError);
 	}
 	else if (NodeType.Equals(TEXT("ComponentBoundEvent"), ESearchCase::IgnoreCase))
 	{
-		FString ComponentName = NodeParams.IsValid() ? NodeParams->GetStringField(TEXT("component")) : TEXT("");
-		FString DelegateName = NodeParams.IsValid() ? NodeParams->GetStringField(TEXT("delegate")) : TEXT("");
+		FString ComponentName;
+		FString DelegateName;
+		if (NodeParams.IsValid())
+		{
+			NodeParams->TryGetStringField(TEXT("component"), ComponentName);
+			NodeParams->TryGetStringField(TEXT("delegate"), DelegateName);
+		}
 		Context = FString::Printf(TEXT("%s_%s"), *ComponentName, *DelegateName);
 		NewNode = CreateComponentBoundEventNode(Graph, Blueprint, ComponentName, DelegateName, PosX, PosY, OutError);
 	}
@@ -193,19 +204,31 @@ UEdGraphNode* FBlueprintGraphEditor::CreateNode(
 	}
 	else if (NodeType.Equals(TEXT("Cast"), ESearchCase::IgnoreCase) || NodeType.Equals(TEXT("DynamicCast"), ESearchCase::IgnoreCase))
 	{
-		FString TargetClass = NodeParams.IsValid() ? NodeParams->GetStringField(TEXT("target_class")) : TEXT("");
+		FString TargetClass;
+		if (NodeParams.IsValid())
+		{
+			NodeParams->TryGetStringField(TEXT("target_class"), TargetClass);
+		}
 		Context = TargetClass;
 		NewNode = CreateCastNode(Graph, TargetClass, PosX, PosY, OutError);
 	}
 	else if (NodeType.Equals(TEXT("MakeStruct"), ESearchCase::IgnoreCase))
 	{
-		FString StructType = NodeParams.IsValid() ? NodeParams->GetStringField(TEXT("struct_type")) : TEXT("");
+		FString StructType;
+		if (NodeParams.IsValid())
+		{
+			NodeParams->TryGetStringField(TEXT("struct_type"), StructType);
+		}
 		Context = StructType;
 		NewNode = CreateMakeStructNode(Graph, StructType, PosX, PosY, OutError);
 	}
 	else if (NodeType.Equals(TEXT("BreakStruct"), ESearchCase::IgnoreCase))
 	{
-		FString StructType = NodeParams.IsValid() ? NodeParams->GetStringField(TEXT("struct_type")) : TEXT("");
+		FString StructType;
+		if (NodeParams.IsValid())
+		{
+			NodeParams->TryGetStringField(TEXT("struct_type"), StructType);
+		}
 		Context = StructType;
 		NewNode = CreateBreakStructNode(Graph, StructType, PosX, PosY, OutError);
 	}
@@ -1327,6 +1350,85 @@ UEdGraphNode* FBlueprintGraphEditor::CreateCustomEventNode(
 		return nullptr;
 	}
 
+	TArray<TPair<FName, FEdGraphPinType>> InputPins;
+	TSet<FName> InputNames;
+	if (Params.IsValid() && Params->HasField(TEXT("inputs")))
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Inputs = nullptr;
+		if (!Params->TryGetArrayField(TEXT("inputs"), Inputs) || !Inputs)
+		{
+			OutError = TEXT("CustomEvent inputs must be an array");
+			return nullptr;
+		}
+
+		for (const TSharedPtr<FJsonValue>& InputVal : *Inputs)
+		{
+			const TSharedPtr<FJsonObject>* InputObj = nullptr;
+			FString InputName;
+			FString InputType;
+			if (!InputVal.IsValid() || !InputVal->TryGetObject(InputObj) || !InputObj || !InputObj->IsValid() ||
+				!(*InputObj)->TryGetStringField(TEXT("name"), InputName) ||
+				!(*InputObj)->TryGetStringField(TEXT("type"), InputType) || InputName.IsEmpty() || InputType.IsEmpty())
+			{
+				OutError = TEXT("Each CustomEvent input requires a name and a type");
+				return nullptr;
+			}
+
+			const FName PinName(*InputName);
+			if (PinName.IsNone() || PinName == UEdGraphSchema_K2::PN_Then || InputNames.Contains(PinName))
+			{
+				OutError = FString::Printf(TEXT("CustomEvent input '%s' uses a reserved or duplicate name"), *InputName);
+				return nullptr;
+			}
+
+			FEdGraphPinType PinType;
+			if (InputType.Equals(TEXT("bool"), ESearchCase::IgnoreCase))
+			{
+				PinType.PinCategory = UEdGraphSchema_K2::PC_Boolean;
+			}
+			else if (InputType.Equals(TEXT("int32"), ESearchCase::IgnoreCase) || InputType.Equals(TEXT("int"), ESearchCase::IgnoreCase))
+			{
+				PinType.PinCategory = UEdGraphSchema_K2::PC_Int;
+			}
+			else if (InputType.Equals(TEXT("float"), ESearchCase::IgnoreCase))
+			{
+				PinType.PinCategory = UEdGraphSchema_K2::PC_Real;
+				PinType.PinSubCategory = UEdGraphSchema_K2::PC_Float;
+			}
+			else if (InputType.Equals(TEXT("double"), ESearchCase::IgnoreCase))
+			{
+				PinType.PinCategory = UEdGraphSchema_K2::PC_Real;
+				PinType.PinSubCategory = UEdGraphSchema_K2::PC_Double;
+			}
+			else if (InputType.Equals(TEXT("FString"), ESearchCase::IgnoreCase) || InputType.Equals(TEXT("string"), ESearchCase::IgnoreCase))
+			{
+				PinType.PinCategory = UEdGraphSchema_K2::PC_String;
+			}
+			else if (InputType.Equals(TEXT("FName"), ESearchCase::IgnoreCase) || InputType.Equals(TEXT("name"), ESearchCase::IgnoreCase))
+			{
+				PinType.PinCategory = UEdGraphSchema_K2::PC_Name;
+			}
+			else if (InputType.Equals(TEXT("FVector"), ESearchCase::IgnoreCase) || InputType.Equals(TEXT("Vector"), ESearchCase::IgnoreCase))
+			{
+				PinType.PinCategory = UEdGraphSchema_K2::PC_Struct;
+				PinType.PinSubCategoryObject = TBaseStructure<FVector>::Get();
+			}
+			else if (InputType.Equals(TEXT("FRotator"), ESearchCase::IgnoreCase) || InputType.Equals(TEXT("Rotator"), ESearchCase::IgnoreCase))
+			{
+				PinType.PinCategory = UEdGraphSchema_K2::PC_Struct;
+				PinType.PinSubCategoryObject = TBaseStructure<FRotator>::Get();
+			}
+			else
+			{
+				OutError = FString::Printf(TEXT("CustomEvent input '%s' has unsupported type '%s'"), *InputName, *InputType);
+				return nullptr;
+			}
+
+			InputNames.Add(PinName);
+			InputPins.Emplace(PinName, PinType);
+		}
+	}
+
 	FGraphNodeCreator<UK2Node_CustomEvent> NodeCreator(*Graph);
 	UK2Node_CustomEvent* CustomEventNode = NodeCreator.CreateNode();
 	CustomEventNode->CustomFunctionName = FName(*EventName);
@@ -1334,67 +1436,9 @@ UEdGraphNode* FBlueprintGraphEditor::CreateCustomEventNode(
 	CustomEventNode->NodePosY = PosY;
 	NodeCreator.Finalize();
 
-	// Optional user-defined input pins from {"inputs":[{"name":"X","type":"float"}, ...]}
-	if (Params.IsValid())
+	for (const TPair<FName, FEdGraphPinType>& InputPin : InputPins)
 	{
-		const TArray<TSharedPtr<FJsonValue>>* Inputs = nullptr;
-		if (Params->TryGetArrayField(TEXT("inputs"), Inputs))
-		{
-			for (const TSharedPtr<FJsonValue>& InputVal : *Inputs)
-			{
-				const TSharedPtr<FJsonObject>* InputObj = nullptr;
-				if (!InputVal.IsValid() || !InputVal->TryGetObject(InputObj) || !InputObj) continue;
-
-				const FString InputName = (*InputObj)->GetStringField(TEXT("name"));
-				const FString InputType = (*InputObj)->GetStringField(TEXT("type"));
-				if (InputName.IsEmpty() || InputType.IsEmpty()) continue;
-
-				FEdGraphPinType PinType;
-				if (InputType.Equals(TEXT("bool"), ESearchCase::IgnoreCase))
-				{
-					PinType.PinCategory = UEdGraphSchema_K2::PC_Boolean;
-				}
-				else if (InputType.Equals(TEXT("int32"), ESearchCase::IgnoreCase) || InputType.Equals(TEXT("int"), ESearchCase::IgnoreCase))
-				{
-					PinType.PinCategory = UEdGraphSchema_K2::PC_Int;
-				}
-				else if (InputType.Equals(TEXT("float"), ESearchCase::IgnoreCase))
-				{
-					PinType.PinCategory = UEdGraphSchema_K2::PC_Real;
-					PinType.PinSubCategory = UEdGraphSchema_K2::PC_Float;
-				}
-				else if (InputType.Equals(TEXT("double"), ESearchCase::IgnoreCase))
-				{
-					PinType.PinCategory = UEdGraphSchema_K2::PC_Real;
-					PinType.PinSubCategory = UEdGraphSchema_K2::PC_Double;
-				}
-				else if (InputType.Equals(TEXT("FString"), ESearchCase::IgnoreCase) || InputType.Equals(TEXT("string"), ESearchCase::IgnoreCase))
-				{
-					PinType.PinCategory = UEdGraphSchema_K2::PC_String;
-				}
-				else if (InputType.Equals(TEXT("FName"), ESearchCase::IgnoreCase) || InputType.Equals(TEXT("name"), ESearchCase::IgnoreCase))
-				{
-					PinType.PinCategory = UEdGraphSchema_K2::PC_Name;
-				}
-				else if (InputType.Equals(TEXT("FVector"), ESearchCase::IgnoreCase) || InputType.Equals(TEXT("Vector"), ESearchCase::IgnoreCase))
-				{
-					PinType.PinCategory = UEdGraphSchema_K2::PC_Struct;
-					PinType.PinSubCategoryObject = TBaseStructure<FVector>::Get();
-				}
-				else if (InputType.Equals(TEXT("FRotator"), ESearchCase::IgnoreCase) || InputType.Equals(TEXT("Rotator"), ESearchCase::IgnoreCase))
-				{
-					PinType.PinCategory = UEdGraphSchema_K2::PC_Struct;
-					PinType.PinSubCategoryObject = TBaseStructure<FRotator>::Get();
-				}
-				else
-				{
-					UE_LOG(LogUnrealClaude, Warning, TEXT("CustomEvent input '%s': unsupported type '%s', skipping"), *InputName, *InputType);
-					continue;
-				}
-
-				CustomEventNode->CreateUserDefinedPin(FName(*InputName), PinType, EGPD_Output);
-			}
-		}
+		CustomEventNode->CreateUserDefinedPin(InputPin.Key, InputPin.Value, EGPD_Output);
 	}
 
 	return CustomEventNode;
@@ -1435,18 +1479,23 @@ UEdGraphNode* FBlueprintGraphEditor::CreateComponentBoundEventNode(
 	}
 
 	UClass* CompClass = CompProp->PropertyClass;
-	if (!CompClass)
+	if (!CompClass || !CompClass->IsChildOf(UActorComponent::StaticClass()))
 	{
-		OutError = FString::Printf(TEXT("Component '%s' has no class"), *ComponentName);
+		OutError = FString::Printf(TEXT("Property '%s' does not reference an actor component"), *ComponentName);
 		return nullptr;
 	}
 
 	FMulticastDelegateProperty* DelegateProp = CastField<FMulticastDelegateProperty>(
 		CompClass->FindPropertyByName(FName(*DelegateName))
 	);
-	if (!DelegateProp)
+	if (!DelegateProp || !DelegateProp->HasAnyPropertyFlags(CPF_BlueprintAssignable))
 	{
-		OutError = FString::Printf(TEXT("Delegate '%s' not found on component class '%s'"), *DelegateName, *CompClass->GetName());
+		OutError = FString::Printf(TEXT("Blueprint-assignable delegate '%s' not found on component class '%s'"), *DelegateName, *CompClass->GetName());
+		return nullptr;
+	}
+	if (FKismetEditorUtilities::FindBoundEventForComponent(Blueprint, DelegateProp->GetFName(), CompProp->GetFName()))
+	{
+		OutError = FString::Printf(TEXT("Delegate '%s' is already bound on component '%s'"), *DelegateName, *ComponentName);
 		return nullptr;
 	}
 

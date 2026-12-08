@@ -666,13 +666,16 @@ FMCPToolResult FMCPTool_BlueprintQuery::ExecuteGetDefaults(const TSharedRef<FJso
 	double MaxDepthD = 0.0;
 	Params->TryGetNumberField(TEXT("max_depth"), MaxDepthD);
 	double MaxPropsD = 500.0;
-	Params->TryGetNumberField(TEXT("max_properties"), MaxPropsD);
+	const bool bHasExplicitCap = Params->TryGetNumberField(TEXT("max_properties"), MaxPropsD);
 	bool bIncludeNonEdit = false;
 	Params->TryGetBoolField(TEXT("include_non_edit"), bIncludeNonEdit);
 
 	FPropertyRecursionContext Ctx;
-	Ctx.MaxDepth = FMath::Clamp(static_cast<int32>(MaxDepthD), 0, 8);
-	Ctx.MaxProperties = FMath::Clamp(static_cast<int32>(MaxPropsD), 1, 5000);
+	Ctx.MaxDepth = FMath::IsFinite(MaxDepthD) ? static_cast<int32>(FMath::Clamp(MaxDepthD, 0.0, 8.0)) : 0;
+	if (Ctx.MaxDepth > 0 || bHasExplicitCap)
+	{
+		Ctx.MaxProperties = FMath::IsFinite(MaxPropsD) ? static_cast<int32>(FMath::Clamp(MaxPropsD, 1.0, 5000.0)) : 500;
+	}
 	Ctx.bIncludeNonEdit = bIncludeNonEdit;
 
 	const TArray<TSharedPtr<FJsonValue>>* PropertiesArray = nullptr;
@@ -690,6 +693,11 @@ FMCPToolResult FMCPTool_BlueprintQuery::ExecuteGetDefaults(const TSharedRef<FJso
 				continue;
 			}
 
+			if (!Ctx.TryConsumeProperty())
+			{
+				break;
+			}
+
 			FPropertySerializer::FPropertyPathResult Result = FPropertySerializer::GetPropertyByPath(RootObject, PropName, Ctx);
 			if (Result.bSuccess)
 			{
@@ -704,6 +712,10 @@ FMCPToolResult FMCPTool_BlueprintQuery::ExecuteGetDefaults(const TSharedRef<FJso
 
 		ResponseData->SetObjectField(TEXT("values"), Values);
 		ResponseData->SetNumberField(TEXT("count"), SuccessCount);
+		if (Ctx.bTruncated)
+		{
+			ResponseData->SetBoolField(TEXT("truncated"), true);
+		}
 
 		if (Errors->Values.Num() > 0)
 		{
@@ -728,10 +740,14 @@ FMCPToolResult FMCPTool_BlueprintQuery::ExecuteGetDefaults(const TSharedRef<FJso
 			ParentCDO = Blueprint->ParentClass->GetDefaultObject();
 		}
 
-		TSharedPtr<FJsonObject> Overrides = FPropertySerializer::GetCDOOverrides(RootObject, ParentCDO, true, Ctx);
+		TSharedPtr<FJsonObject> Overrides = FPropertySerializer::GetCDOOverrides(RootObject, ParentCDO, !bIncludeNonEdit, Ctx);
 
 		ResponseData->SetObjectField(TEXT("overrides"), Overrides);
 		ResponseData->SetNumberField(TEXT("count"), Overrides->Values.Num());
+		if (Ctx.bTruncated)
+		{
+			ResponseData->SetBoolField(TEXT("truncated"), true);
+		}
 
 		return FMCPToolResult::Success(
 			FString::Printf(TEXT("Found %d overrides on '%s'%s"),

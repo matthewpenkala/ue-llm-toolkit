@@ -2091,6 +2091,40 @@ bool FMCPTool_BlueprintModify_CustomEventMissingName::RunTest(const FString& Par
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FMCPTool_BlueprintModify_CustomEventRejectsInvalidInput,
+	"UnrealClaude.MCP.Tools.BlueprintModify.CustomEventRejectsInvalidInput",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
+)
+
+bool FMCPTool_BlueprintModify_CustomEventRejectsInvalidInput::RunTest(const FString& Parameters)
+{
+	UBlueprint* BP = BPGraphEditorTests::CreateTransientActorBlueprint();
+	UEdGraph* Graph = BPGraphEditorTests::GetEventGraph(BP);
+	if (!TestNotNull("Event graph exists", Graph))
+	{
+		return false;
+	}
+
+	const TSharedRef<FJsonObject> Input = MakeShared<FJsonObject>();
+	Input->SetStringField(TEXT("name"), TEXT("Amount"));
+	Input->SetStringField(TEXT("type"), TEXT("UnavailableType"));
+	TArray<TSharedPtr<FJsonValue>> Inputs;
+	Inputs.Add(MakeShared<FJsonValueObject>(Input));
+
+	const TSharedPtr<FJsonObject> Params = MakeShared<FJsonObject>();
+	Params->SetStringField(TEXT("event_name"), TEXT("MyTestEvent"));
+	Params->SetArrayField(TEXT("inputs"), MoveTemp(Inputs));
+
+	const int32 OriginalNodeCount = Graph->Nodes.Num();
+	FString NodeId;
+	FString Error;
+	TestNull("Unsupported pins prevent event creation", FBlueprintGraphEditor::CreateNode(Graph, TEXT("CustomEvent"), Params, 0, 0, NodeId, Error));
+	TestTrue("Error identifies the unsupported type", Error.Contains(TEXT("UnavailableType")));
+	TestEqual("Graph still contains the original nodes", Graph->Nodes.Num(), OriginalNodeCount);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FMCPTool_BlueprintModify_CallFunctionFindFirstObject,
 	"UnrealClaude.MCP.Tools.BlueprintModify.CallFunctionFindFirstObject",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
@@ -2306,6 +2340,8 @@ bool FMCPTool_BlueprintModify_ComponentBoundEventHitDelegate::RunTest(const FStr
 	UEdGraphNode* Node = FBlueprintGraphEditor::CreateNode(Graph, TEXT("ComponentBoundEvent"), Params, 0, 0, OutNodeId, OutError);
 	TestNotNull(FString::Printf(TEXT("ComponentBoundEvent for OnComponentHit should succeed (err=%s)"), *OutError), Node);
 	TestTrue("Error should be empty", OutError.IsEmpty());
+	TestNull("The same delegate cannot be bound twice", FBlueprintGraphEditor::CreateNode(Graph, TEXT("ComponentBoundEvent"), Params, 0, 0, OutNodeId, OutError));
+	TestTrue("Error explains duplicate binding", OutError.Contains(TEXT("already bound")));
 	return true;
 }
 

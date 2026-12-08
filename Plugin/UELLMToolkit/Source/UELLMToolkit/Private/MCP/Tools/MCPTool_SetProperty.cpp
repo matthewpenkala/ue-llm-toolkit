@@ -39,7 +39,6 @@ FMCPToolResult FMCPTool_SetProperty::Execute(const TSharedRef<FJsonObject>& Para
 		return ParamError.GetValue();
 	}
 
-	const TSharedPtr<FJsonValue>* ValuePtr = nullptr;
 	if (!Params->HasField(TEXT("value")))
 	{
 		return FMCPToolResult::Error(TEXT("Missing required parameter: value"));
@@ -112,115 +111,103 @@ FMCPToolResult FMCPTool_SetProperty::Execute(const TSharedRef<FJsonObject>& Para
 bool FMCPTool_SetProperty::NavigateToProperty(
 	UObject* StartObject,
 	const TArray<FString>& PathParts,
-	UObject*& OutObject,
 	FProperty*& OutProperty,
-	FString& OutError,
-	void** OutValuePtrOverride)
+	void*& OutValuePtr,
+	FString& OutError)
 {
-	OutObject = StartObject;
-	OutProperty = nullptr;
-	if (OutValuePtrOverride)
-	{
-		*OutValuePtrOverride = nullptr;
-	}
+	UStruct* ContainerType = StartObject->GetClass();
+	void* Container = StartObject;
+	UObject* CurrentObject = StartObject;
 
-	for (int32 i = 0; i < PathParts.Num(); ++i)
+	for (int32 SegmentIndex = 0; SegmentIndex < PathParts.Num(); ++SegmentIndex)
 	{
-		const FString& PartName = PathParts[i];
-		const bool bIsLastPart = (i == PathParts.Num() - 1);
-
-		// Check if this part is a numeric index into the previous array property
-		if (OutProperty && PartName.IsNumeric())
+		FString Name;
+		int32 ArrayIndex;
+		if (!FPropertyPathParser::ParseSegment(PathParts[SegmentIndex], Name, ArrayIndex, OutError))
 		{
-			FArrayProperty* ArrayProp = CastField<FArrayProperty>(OutProperty);
-			if (ArrayProp)
-			{
-				int32 Index = FCString::Atoi(*PartName);
-				void* ArrayValuePtr = ArrayProp->ContainerPtrToValuePtr<void>(OutObject);
-				FScriptArrayHelper ArrayHelper(ArrayProp, ArrayValuePtr);
-
-				if (Index < 0 || Index >= ArrayHelper.Num())
-				{
-					OutError = FString::Printf(TEXT("Array index %d out of bounds (size %d) for '%s'"),
-						Index, ArrayHelper.Num(), *PathParts[i - 1]);
-					return false;
-				}
-
-				if (bIsLastPart)
-				{
-					OutProperty = ArrayProp->Inner;
-					if (OutValuePtrOverride)
-					{
-						*OutValuePtrOverride = ArrayHelper.GetRawPtr(Index);
-					}
-					return true;
-				}
-
-				// Not last part — navigate into the element if it's an object
-				FObjectProperty* InnerObjProp = CastField<FObjectProperty>(ArrayProp->Inner);
-				if (InnerObjProp)
-				{
-					UObject* ElementObj = InnerObjProp->GetObjectPropertyValue(ArrayHelper.GetRawPtr(Index));
-					if (!ElementObj)
-					{
-						OutError = FString::Printf(TEXT("Array element %d is null for '%s'"), Index, *PathParts[i - 1]);
-						return false;
-					}
-					OutObject = ElementObj;
-					OutProperty = nullptr;
-					continue;
-				}
-
-				OutError = FString::Printf(TEXT("Cannot navigate into non-object array element at index %d"), Index);
-				return false;
-			}
+			return false;
 		}
 
-		// Try to find the property
-		OutProperty = OutObject->GetClass()->FindPropertyByName(FName(*PartName));
-
-		if (!OutProperty)
+		FProperty* Property = ContainerType->FindPropertyByName(FName(*Name));
+		if (!Property)
 		{
-			// Try finding as component on actors
-			if (!TryNavigateToComponent(OutObject, PartName, bIsLastPart, OutError))
+			if (CurrentObject && Container == CurrentObject && ArrayIndex == INDEX_NONE &&
+				TryNavigateToComponent(CurrentObject, Name, SegmentIndex == PathParts.Num() - 1, OutError))
 			{
-				if (!OutError.IsEmpty())
-				{
-					return false;
-				}
-			}
-			else
-			{
-				OutProperty = nullptr;
+				Container = CurrentObject;
+				ContainerType = CurrentObject->GetClass();
 				continue;
 			}
-
-			if (bIsLastPart)
+			if (OutError.IsEmpty())
 			{
-				OutError = FString::Printf(TEXT("Property not found: %s on %s"), *PartName, *OutObject->GetClass()->GetName());
-				return false;
+				OutError = FString::Printf(TEXT("Property '%s' not found on %s"), *Name, *ContainerType->GetName());
 			}
-			continue;
+			return false;
 		}
 
-		// If not the last part, navigate into nested object
-		if (!bIsLastPart)
+		// Preserve the actor tool's historical "Items.0" spelling alongside "Items[0]".
+		FArrayProperty* ArrayProperty = CastField<FArrayProperty>(Property);
+		if (ArrayProperty && ArrayIndex == INDEX_NONE && PathParts.IsValidIndex(SegmentIndex + 1) &&
+			PathParts[SegmentIndex + 1].IsNumeric())
 		{
-			// If next part is numeric and this is an array, don't navigate — let next iteration handle it
-			if (i + 1 < PathParts.Num() && PathParts[i + 1].IsNumeric() && CastField<FArrayProperty>(OutProperty))
+			if (!FPropertyPathParser::ParseIndex(PathParts[SegmentIndex + 1], ArrayIndex))
 			{
-				continue;
-			}
-
-			if (!NavigateIntoNestedObject(OutObject, OutProperty, PartName, OutError))
-			{
+				OutError = FString::Printf(TEXT("Invalid array index '%s' for '%s'"), *PathParts[SegmentIndex + 1], *Name);
 				return false;
 			}
-			OutProperty = nullptr;
+			++SegmentIndex;
+		}
+
+		void* ValuePtr = Property->ContainerPtrToValuePtr<void>(Container);
+		if (ArrayIndex != INDEX_NONE)
+		{
+			if (!ArrayProperty)
+			{
+				OutError = FString::Printf(TEXT("Property '%s' is not an array"), *Name);
+				return false;
+			}
+
+			FScriptArrayHelper ArrayHelper(ArrayProperty, ValuePtr);
+			if (!ArrayHelper.IsValidIndex(ArrayIndex))
+			{
+				OutError = FString::Printf(TEXT("Array index %d out of bounds (size %d) for '%s'"), ArrayIndex, ArrayHelper.Num(), *Name);
+				return false;
+			}
+			Property = ArrayProperty->Inner;
+			ValuePtr = ArrayHelper.GetRawPtr(ArrayIndex);
+		}
+
+		if (SegmentIndex == PathParts.Num() - 1)
+		{
+			OutProperty = Property;
+			OutValuePtr = ValuePtr;
+			return true;
+		}
+
+		if (FStructProperty* StructProperty = CastField<FStructProperty>(Property))
+		{
+			Container = ValuePtr;
+			ContainerType = StructProperty->Struct;
+		}
+		else if (FObjectProperty* ObjectProperty = CastField<FObjectProperty>(Property))
+		{
+			CurrentObject = ObjectProperty->GetObjectPropertyValue(ValuePtr);
+			if (!CurrentObject)
+			{
+				OutError = FString::Printf(TEXT("Nested object is null: %s"), *Name);
+				return false;
+			}
+			Container = CurrentObject;
+			ContainerType = CurrentObject->GetClass();
+		}
+		else
+		{
+			OutError = FString::Printf(TEXT("Cannot navigate into '%s' (type: %s)"), *Name, *Property->GetCPPType());
+			return false;
 		}
 	}
 
-	return OutProperty != nullptr;
+	return false;
 }
 
 bool FMCPTool_SetProperty::TryNavigateToComponent(
@@ -249,30 +236,6 @@ bool FMCPTool_SetProperty::TryNavigateToComponent(
 		}
 	}
 	return false;
-}
-
-bool FMCPTool_SetProperty::NavigateIntoNestedObject(
-	UObject*& CurrentObject,
-	FProperty* Property,
-	const FString& PartName,
-	FString& OutError)
-{
-	FObjectProperty* ObjProp = CastField<FObjectProperty>(Property);
-	if (!ObjProp)
-	{
-		OutError = FString::Printf(TEXT("Cannot navigate into non-object property: %s"), *PartName);
-		return false;
-	}
-
-	UObject* NestedObj = ObjProp->GetObjectPropertyValue(ObjProp->ContainerPtrToValuePtr<void>(CurrentObject));
-	if (!NestedObj)
-	{
-		OutError = FString::Printf(TEXT("Nested object is null: %s"), *PartName);
-		return false;
-	}
-
-	CurrentObject = NestedObj;
-	return true;
 }
 
 bool FMCPTool_SetProperty::SetNumericPropertyValue(FNumericProperty* NumProp, void* ValuePtr, const TSharedPtr<FJsonValue>& Value)
@@ -488,73 +451,18 @@ bool FMCPTool_SetProperty::SetPropertyFromJson(UObject* Object, const FString& P
 		return false;
 	}
 
-	// Parse property path into components for traversal.
-	// Canonical form: "StaticMeshComponent.RelativeLocation.X" or "AIPerception.SensesConfig[0].SightRadius".
-	// Legacy form (still accepted): "AIPerception.SensesConfig.0.SightRadius" with numeric segments.
-	//
-	// We normalize by tokenizing through the shared parser. If a segment carries an inline "[N]",
-	// we expand it into two synthetic segments (Name then stringified index) so the existing
-	// NavigateToProperty loop — which already handles a numeric segment after an array property —
-	// works unchanged. If the input used the legacy dot-numeric form, we emit a Verbose log to
-	// nudge migration without breaking existing scripts.
-	TArray<FString> RawSegments;
-	FString SplitErr;
-	if (!FPropertyPathParser::SplitPath(PropertyPath, RawSegments, SplitErr))
-	{
-		OutError = SplitErr;
-		return false;
-	}
-
 	TArray<FString> PathParts;
-	PathParts.Reserve(RawSegments.Num() * 2);
-	bool bHasBracketForm = false;
-	bool bHasLegacyDotNumeric = false;
-	for (const FString& Raw : RawSegments)
+	if (!FPropertyPathParser::SplitPath(PropertyPath, PathParts, OutError))
 	{
-		if (Raw.IsNumeric())
-		{
-			bHasLegacyDotNumeric = true;
-			PathParts.Add(Raw);
-			continue;
-		}
-
-		FString SegName;
-		int32 SegIndex = INDEX_NONE;
-		FString ParseErr;
-		if (!FPropertyPathParser::ParseSegment(Raw, SegName, SegIndex, ParseErr))
-		{
-			OutError = ParseErr;
-			return false;
-		}
-		PathParts.Add(SegName);
-		if (SegIndex != INDEX_NONE)
-		{
-			bHasBracketForm = true;
-			PathParts.Add(FString::FromInt(SegIndex));
-		}
-	}
-
-	if (bHasLegacyDotNumeric && !bHasBracketForm)
-	{
-		// Per-call deprecation hint: prefer "Foo[N].Bar" over "Foo.N.Bar". Visible at default Log level.
-		UE_LOG(LogUnrealClaude, Log, TEXT("set_property: dot-numeric path '%s' is the legacy form; '[N]' bracket syntax is preferred."), *PropertyPath);
-	}
-
-	UObject* TargetObject = nullptr;
-	FProperty* Property = nullptr;
-	void* ValuePtrOverride = nullptr;
-
-	if (!NavigateToProperty(Object, PathParts, TargetObject, Property, OutError, &ValuePtrOverride))
-	{
-		if (OutError.IsEmpty())
-		{
-			OutError = FString::Printf(TEXT("Property not found: %s"), *PropertyPath);
-		}
 		return false;
 	}
 
-	// Get property address — use override from array navigation if set, otherwise derive from container
-	void* ValuePtr = ValuePtrOverride ? ValuePtrOverride : Property->ContainerPtrToValuePtr<void>(TargetObject);
+	FProperty* Property = nullptr;
+	void* ValuePtr = nullptr;
+	if (!NavigateToProperty(Object, PathParts, Property, ValuePtr, OutError))
+	{
+		return false;
+	}
 
 	// Try numeric property
 	if (FNumericProperty* NumProp = CastField<FNumericProperty>(Property))
