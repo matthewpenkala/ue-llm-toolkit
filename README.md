@@ -2,7 +2,7 @@
 
 **Give your AI the ability to actually *see inside* your Unreal project.**
 
-A C++ Unreal Editor plugin with **47 tools on UE 5.7** for inspecting and editing Blueprints, assets, animation, widgets, and levels. Call the local HTTP API from a terminal or connect an MCP client through the included Node.js bridge. See [fork integration](docs/integration.md) and [research and verification](docs/engineering-research.md) for the sources and tests behind the release.
+A C++ Unreal Editor plugin for inspecting and editing Blueprints, assets, animation, widgets, and levels. Call the local HTTP API from a terminal or connect an MCP client through the included Node.js bridge. See [fork integration](docs/integration.md) and [research and verification](docs/engineering-research.md) for the sources and tests behind the release.
 
 This is **not** a "prompt-to-game" tool. It won't generate a forest or build you a castle from a sentence. This is a **debugging, analysis, and productivity tool** for developers who are already building something in Unreal and want an AI that can actually help — one that can read their Blueprint graphs, trace their animation state machines, inspect their montage notifies, and understand what their project is doing well enough to be useful.
 
@@ -266,7 +266,7 @@ node index.js
 
 Set `UNREAL_MCP_URL=http://127.0.0.1:3001` in the client's MCP configuration when using a custom port. See [the bridge setup](Plugin/UELLMToolkit/Resources/mcp-bridge/README.md) for configuration.
 
-Set `MCP_TOOL_MODE=discovery` to list a small set of tools for search, schema lookup, and invocation. An optional `MCP_ALLOWED_TOOLS` list restricts which editor tools this bridge will forward. See the [Codex setup guide](docs/codex-setup.md) for a project-scoped configuration and instructions for using the toolkit alongside Epic's Unreal MCP.
+Set `MCP_TOOL_MODE=discovery` to list a small set of tools for search, schema lookup, and invocation. An optional `MCP_ALLOWED_TOOLS` list restricts which editor tools this bridge will forward. A project-bound connection also provides read-only [recovery for acknowledged tasks](docs/dependency-paths-and-task-recovery.md#recover-an-acknowledged-task). See the [Codex setup guide](docs/codex-setup.md) for project-scoped configuration and instructions for using the toolkit alongside Epic's Unreal MCP.
 
 The [Claude Code companion](docs/claude-code-setup.md) adds an explicit editor workflow for audits, Blueprint diagnostics, and PIE. The guide includes exact project binding, optional call serialization, and setup alongside Epic's Unreal Engine Skills.
 
@@ -307,7 +307,7 @@ Use `bash Scripts/ue-tool.sh help <tool_name>` for full parameter docs. Quick in
 | Blueprints | `blueprint_query`, `blueprint_modify`, `blueprint_diagnostics` |
 | Animation | `anim_blueprint_modify`, `montage_modify`, `blend_space`, `anim_edit`, `control_rig`, `retarget` |
 | Level & Actors | `level_query`, `get_level_actors`, `open_level`, `spawn_actor`, `move_actor`, `delete_actors`, `set_property` |
-| Assets | `asset`, `asset_search`, `asset_import`, `asset_dependencies`, `asset_referencers`, `asset_audit` |
+| Assets | `asset`, `asset_search`, `asset_import`, `asset_dependencies`, `asset_referencers`, `asset_audit`, `asset_reference_path` |
 | Materials | `material` |
 | Characters | `character`, `character_data` |
 | Input | `enhanced_input` |

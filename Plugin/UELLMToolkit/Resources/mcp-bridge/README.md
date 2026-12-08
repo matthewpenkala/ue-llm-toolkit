@@ -51,6 +51,8 @@ Set `MCP_EXPECTED_PROJECT_FILE` to the absolute path of the intended `.uproject`
 
 Set `MCP_SERIALIZE_CALLS=true` to hold each editor call until its response settles on this bridge. Calls canceled while waiting immediately free their slots. A client timeout or interrupted response can leave the native outcome uncertain. Check editor state or the native job's terminal status before continuing with dependent changes. [Claude Code companion and coexistence guide](../../../../docs/claude-code-setup.md)
 
+When project binding is configured, use `unreal_recover_task` with the `task_id` from an acknowledged call to inspect its status or recover its result. This is a read-only lookup on the same bridge and editor process. [Task recovery workflow](../../../../docs/dependency-paths-and-task-recovery.md#recover-an-acknowledged-task)
+
 ---
 
 ## Available Tools

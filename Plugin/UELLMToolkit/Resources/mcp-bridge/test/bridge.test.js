@@ -9,6 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { executeUnrealToolAsync } from "../lib.js";
 import { createCallQueue, loadExpectedProject, verifyEditorTarget } from "../editor-target.js";
+import { createTaskRecovery } from "../task-recovery.js";
 
 async function serve(t, handler) {
   const server = createServer(handler);
@@ -121,6 +122,7 @@ const fixtureCatalog = [
   {
     name: "task_submit",
     description: "Queue a tool for execution",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
 ];
 
@@ -139,6 +141,176 @@ async function catalogFixture(t) {
   });
   return { url, calls };
 }
+
+test("full mode corrects the read-only hint on a legacy task dispatcher", { timeout: 8000 }, async (t) => {
+  const { url } = await catalogFixture(t);
+  const client = await connectBridge(t, url);
+  const tools = (await client.listTools()).tools;
+  assert.deepEqual(tools.find(({ name }) => name === "unreal_task_submit").annotations, {
+    readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true,
+  });
+  assert.ok(!tools.some(({ name }) => name === "unreal_recover_task"));
+});
+
+test("the bound bridge recovers only its acknowledged task on the original editor", { timeout: 8000 }, async (t) => {
+  const [expectedFile, otherFile] = await projectFixture(t);
+  let editorPid = 4321;
+  let projectFile = expectedFile;
+  let resultState = "completed";
+  let resultTool = "asset_audit";
+  let contradictoryResult = false;
+  let statusTool = "asset_audit";
+  let statusState = "running";
+  let statusReads = 0;
+  let loseTracking = true;
+  const endpointCalls = [];
+  const taskId = "a73b074dc3404426a81f72159a33c3c1";
+  const url = await serve(t, async (request, response) => {
+    if (request.url === "/mcp/status") {
+      return json(response, { status: "running", projectFile, processId: editorPid, capabilities: { editorPidBinding: true } });
+    }
+    if (request.url === "/mcp/tools") return json(response, { tools: fixtureCatalog });
+
+    const body = [];
+    for await (const chunk of request) body.push(chunk);
+    const args = JSON.parse(Buffer.concat(body).toString());
+    endpointCalls.push({ path: request.url, args, pid: request.headers["x-ue-editor-pid"] });
+    switch (request.url) {
+      case "/mcp/tool/task_submit":
+        return json(response, { success: true, data: { task_id: taskId } });
+      case "/mcp/tool/task_status":
+        if (loseTracking && statusReads === 2) return json(response, { success: false, message: "tracking interrupted" }, 400);
+        return json(response, { success: true, data: {
+          task_id: taskId, tool_name: statusTool, status: statusState, progress: statusReads++ * 35,
+        } });
+      case "/mcp/tool/task_result": {
+        const success = resultState === "completed" || contradictoryResult;
+        return json(response, {
+          success, message: success ? "Audit complete" : "Compile failed",
+          data: { task_id: taskId, tool_name: resultTool, status: resultState, success, data: { redirectors: [] } },
+        }, success ? 200 : 400);
+      }
+      default:
+        return json(response, { success: false }, 404);
+    }
+  });
+  const config = { MCP_EXPECTED_PROJECT_FILE: expectedFile, MCP_ALLOWED_TOOLS: "asset_audit" };
+  const client = await connectBridge(t, url, { ...config, MCP_TOOL_MODE: "discovery" });
+  assert.ok((await client.listTools()).tools.some(({ name }) => name === "unreal_recover_task"));
+  const recover = (task_id = taskId) => client.callTool({ name: "unreal_recover_task", arguments: { task_id } });
+  assert.equal((await recover("missing")).isError, true);
+  assert.equal((await recover("bad/id")).isError, true);
+  assert.deepEqual(endpointCalls, []);
+
+  const progress = [];
+  const failedCall = await client.callTool({
+    name: "unreal_tool_call",
+    arguments: { name: "asset_audit", arguments: { folder: "/Game" } },
+  }, undefined, { onprogress: (event) => progress.push(event) });
+  assert.equal(failedCall.isError, true);
+  assert.deepEqual(failedCall.structuredContent.task, { task_id: taskId, tool_name: "asset_audit" });
+  assert.deepEqual(progress.map(({ progress: value }) => value), [0, 35]);
+  assert.match(progress[0].message, new RegExp(taskId));
+  assert.ok(endpointCalls.every(({ pid }) => pid === "4321"));
+  assert.equal(endpointCalls.length, 4);
+
+  const other = await connectBridge(t, url, config);
+  assert.ok((await other.listTools()).tools.some(({ name }) => name === "unreal_recover_task"));
+  assert.equal((await other.callTool({ name: "unreal_recover_task", arguments: { task_id: taskId } })).isError, true);
+  editorPid = 9999;
+  assert.match((await recover()).structuredContent.message, /process changed/);
+  editorPid = 4321;
+  projectFile = otherFile;
+  assert.match((await recover()).structuredContent.message, /different project/);
+  projectFile = expectedFile;
+  assert.equal(endpointCalls.length, 4);
+
+  loseTracking = false;
+  const pending = await recover();
+  assert.equal(pending.isError, false);
+  assert.equal(pending.structuredContent.task.status, "running");
+  statusTool = "widget_editor";
+  assert.match((await recover()).structuredContent.message, /different task or tool/);
+  assert.ok(!endpointCalls.some(({ path }) => path.endsWith("task_result")));
+  statusTool = "asset_audit";
+  statusState = "completed";
+  resultTool = "widget_editor";
+  assert.match((await recover()).structuredContent.message, /matching task result/);
+  resultTool = "asset_audit";
+  const recovered = await recover();
+  assert.equal(recovered.isError, false);
+  assert.deepEqual(recovered.structuredContent.data, { redirectors: [] });
+  assert.equal(recovered.structuredContent.task.task_id, taskId);
+  statusState = resultState = "failed";
+  contradictoryResult = true;
+  assert.match((await recover()).structuredContent.message, /matching task result/);
+  contradictoryResult = false;
+  const nativeFailure = await recover();
+  assert.equal(nativeFailure.isError, true);
+  assert.equal(nativeFailure.structuredContent.task.status, "failed");
+  assert.equal(nativeFailure.structuredContent.message, "Compile failed");
+  assert.equal(endpointCalls.filter(({ path }) => path.endsWith("task_submit")).length, 1);
+});
+
+test("full mode preserves legacy fallback and text receipts when tracking fails", { timeout: 8000 }, async (t) => {
+  const [expectedFile] = await projectFixture(t);
+  let useLegacy = true;
+  const url = await serve(t, (request, response) => {
+    switch (request.url) {
+      case "/mcp/status":
+        return json(response, { status: "running", projectFile: expectedFile, processId: 4321, capabilities: { editorPidBinding: true } });
+      case "/mcp/tools":
+        return json(response, { tools: fixtureCatalog });
+      case "/mcp/tool/task_submit":
+        return useLegacy
+          ? json(response, {}, 404)
+          : json(response, { success: true, data: { task_id: "fixture-task" } });
+      case "/mcp/tool/task_status":
+        return json(response, { success: false, message: "tracking interrupted" }, 400);
+      default:
+        return json(response, { success: true, message: "Legacy audit complete" });
+    }
+  });
+  const client = await connectBridge(t, url, { MCP_EXPECTED_PROJECT_FILE: expectedFile });
+  const call = () => client.callTool({ name: "unreal_asset_audit" });
+  assert.deepEqual((await call()).structuredContent, { success: true, message: "Legacy audit complete" });
+  useLegacy = false;
+  const failure = await call();
+  const receiptText = failure.content[0].text.split("\n\n")[1];
+  assert.deepEqual(JSON.parse(receiptText), { task_id: "fixture-task", tool_name: "asset_audit" });
+  const expired = await client.callTool({ name: "unreal_recover_task", arguments: { task_id: "fixture-task" } });
+  assert.equal(expired.isError, true);
+  assert.match(expired.structuredContent.message, /may have expired/);
+});
+
+test("a receipt window evicts only the oldest entries", async () => {
+  const checks = [];
+  const recovery = createTaskRecovery(
+    async () => ({ editorPid: 4321 }),
+    async (receipt) => { checks.push(receipt.task_id); return { success: true }; },
+  );
+  for (let index = 0; index <= 128; index++) assert.ok(recovery.remember(`task-${index}`, "asset_audit", 4321));
+  assert.match((await recovery.recover("task-0")).message, /evicted/);
+  assert.deepEqual(checks, []);
+  assert.equal((await recovery.recover("task-1")).success, true);
+  assert.deepEqual(checks, ["task-1"]);
+});
+
+test("a bridge deadline preserves an acknowledged task without claiming a native timeout", { timeout: 4000 }, async (t) => {
+  const endpoints = [];
+  const url = await serve(t, (request, response) => {
+    endpoints.push(request.url);
+    json(response, { success: true, data: { task_id: "accepted-task" } });
+  });
+  const result = await executeUnrealToolAsync(url, 1500, "asset_audit", {}, {
+    pollIntervalMs: 1200,
+    asyncTimeoutMs: 800,
+  });
+  assert.deepEqual(endpoints, ["/mcp/tool/task_submit"]);
+  assert.equal(result.success, false);
+  assert.match(result.message, /editor task outcome is unknown/);
+  assert.deepEqual(result.task, { task_id: "accepted-task", tool_name: "asset_audit" });
+});
 
 test("discovery loads a small offline surface and routes searches, schemas, and calls", { timeout: 8000 }, async (t) => {
   const { url, calls } = await catalogFixture(t);
@@ -415,6 +587,7 @@ test("an incomplete submission response times out without replaying the mutation
   const result = await executeUnrealToolAsync(unrealMcpUrl, 300, "save_asset", {});
   assert.equal(result.success, false);
   assert.match(result.message, /outcome is unknown/);
+  assert.equal(result.task, undefined);
   assert.deepEqual(requests, ["/mcp/tool/task_submit"]);
 });
 
@@ -470,6 +643,7 @@ test("the overall deadline also limits retrieval of a completed task", { timeout
   });
   assert.equal(result.success, false);
   assert.match(result.message, /completed but failed to retrieve result/);
+  assert.deepEqual(result.task, { task_id: "test-task", tool_name: "asset_search" });
   assert.deepEqual(requests, ["/mcp/tool/task_submit", "/mcp/tool/task_status", "/mcp/tool/task_result"]);
 });
 
@@ -501,7 +675,11 @@ test("native timed_out is terminal and only increasing progress is emitted", { t
     pollIntervalMs: 1,
     onProgress: ({ progress: value, total }) => progress.push({ value, total }),
   });
-  assert.deepEqual(result, { success: false, message: "Editor task timed out after 1000 ms" });
+  assert.deepEqual(result, {
+    success: false,
+    message: "Editor task timed out after 1000 ms",
+    task: { task_id: "test-task", tool_name: "asset_search" },
+  });
   assert.deepEqual(progress, [{ value: 0, total: 100 }, { value: 40, total: 100 }]);
   assert.equal(statusCount, 6);
   assert.equal(resultCount, 1);

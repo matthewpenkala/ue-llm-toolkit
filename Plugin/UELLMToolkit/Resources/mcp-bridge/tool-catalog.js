@@ -87,7 +87,8 @@ export function describeTool(tool, name = tool.name) {
     name,
     description: `[Unreal Editor] ${typeof tool.description === "string" ? tool.description : ""}`,
     inputSchema: convertToMCPSchema(tool.parameters),
-    annotations: convertAnnotations(tool.annotations),
+    // Older plugins incorrectly advertised the generic dispatcher as read-only.
+    annotations: convertAnnotations(tool.name === "task_submit" ? { openWorldHint: true } : tool.annotations),
   };
 }
 

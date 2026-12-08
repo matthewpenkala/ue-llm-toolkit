@@ -49,7 +49,9 @@ public:
 			FMCPToolParameter(TEXT("timeout_ms"), TEXT("number"),
 				TEXT("Custom timeout in milliseconds (default: 120000 = 2 minutes)"), false, TEXT("120000"))
 		};
-		Info.Annotations = FMCPToolAnnotations::ReadOnly();
+		// The selected tool may modify or delete project content.
+		Info.Annotations = FMCPToolAnnotations::Destructive();
+		Info.Annotations.bOpenWorldHint = true;
 		return Info;
 	}
 

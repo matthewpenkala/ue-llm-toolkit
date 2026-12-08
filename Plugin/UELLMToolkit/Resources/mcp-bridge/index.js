@@ -41,9 +41,11 @@ import {
   executeUnrealTool as _executeUnrealTool,
   executeUnrealToolAsync as _executeUnrealToolAsync,
   checkUnrealConnection as _checkUnrealConnection,
+  recoverUnrealTask,
 } from "./lib.js";
 import { describeTool, discoveryTools, isExposedTool, parseAllowedTools, searchCatalog } from "./tool-catalog.js";
 import { createCallQueue, loadExpectedProject, verifyEditorTarget } from "./editor-target.js";
+import { createTaskRecovery, recoveryTool } from "./task-recovery.js";
 
 const BRIDGE_VERSION = "1.5.0";
 
@@ -76,11 +78,19 @@ async function acquireTarget() {
   return verifyEditorTarget(await checkUnrealConnection(), expectedProject);
 }
 
+const taskRecovery = createTaskRecovery(
+  acquireTarget,
+  (receipt, editorPid) => recoverUnrealTask(CONFIG.unrealMcpUrl, CONFIG.requestTimeoutMs, receipt, editorPid),
+);
+
 async function readCatalog(editorPid) {
   try {
     const tools = await _fetchUnrealTools(CONFIG.unrealMcpUrl, CONFIG.requestTimeoutMs, editorPid);
     if (tools) {
-      return { tools: tools.filter((tool) => isExposedTool(tool?.name, CONFIG.allowedTools, useDiscovery)) };
+      return {
+        tools: tools.filter((tool) => isExposedTool(tool?.name, CONFIG.allowedTools, useDiscovery)
+          && !(expectedProject && `unreal_${tool.name}` === recoveryTool.name)),
+      };
     }
     return { error: "Could not read the editor tool catalog. Check unreal_status." };
   } catch (error) {
@@ -143,8 +153,9 @@ const server = new Server(
 
 // Handle list_tools request
 server.setRequestHandler(ListToolsRequestSchema, async () => {
+  const recoveryTools = expectedProject ? [recoveryTool] : [];
   if (useDiscovery) {
-    return { tools: [statusTool, ...discoveryTools, contextTool] };
+    return { tools: [statusTool, ...discoveryTools, contextTool, ...recoveryTools] };
   }
 
   const status = await checkUnrealConnection();
@@ -156,6 +167,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
     return {
       tools: [
         { ...statusTool, description: statusTool.description + " Check the configured editor before using its tools." },
+        ...recoveryTools,
       ],
     };
   }
@@ -166,6 +178,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
     { ...statusTool, description: `${statusTool.description} Connected to ${status.projectName || "Unknown Project"} (${status.engineVersion || "Unknown"}).` },
     ...(unrealTools ?? []).map((tool) => describeTool(tool, `unreal_${tool.name}`)),
     contextTool,
+    ...recoveryTools,
   ];
 
   log.info("Tools listed", { count: mcpTools.length, connected: true });
@@ -177,6 +190,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
   const { name, arguments: args } = request.params;
   const signal = extra?.signal;
   const progressToken = request.params._meta?.progressToken;
+
+  if (expectedProject && name === recoveryTool.name) {
+    const result = await taskRecovery.recover(args?.task_id);
+    return { ...catalogResult(result), isError: !result.success };
+  }
 
   if (useDiscovery && name === "unreal_tool_search") {
     const { query, limit = 5, read_only: readOnly = false } = args ?? {};
@@ -208,7 +226,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       if (!tool) return toolError(`Editor tool '${toolName}' is unavailable. Check unreal_status and search again.`);
       if (name === "unreal_tool_schema") return catalogResult({ tool: describeTool(tool) });
       signal?.throwIfAborted();
-      return callEditorTool(toolName, toolArgs, progressToken, target.editorPid);
+      return callEditorTool(toolName, toolArgs, progressToken, target.editorPid, signal);
     };
     return name === "unreal_tool_schema" ? useTool() : runEditorCall(useTool, signal);
   }
@@ -362,11 +380,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       if (!fullCatalog.names.has(toolName)) throw unavailableTool(name);
     }
     signal?.throwIfAborted();
-    return callEditorTool(toolName, args, progressToken, target.editorPid);
+    return callEditorTool(toolName, args, progressToken, target.editorPid, signal);
   }, signal);
 });
 
-async function callEditorTool(toolName, args, progressToken, editorPid) {
+async function callEditorTool(toolName, args, progressToken, editorPid, signal) {
   // Tools excluded from auto-async: task_* tools are the async infrastructure itself
   const isTaskTool = toolName.startsWith("task_");
 
@@ -374,10 +392,12 @@ async function callEditorTool(toolName, args, progressToken, editorPid) {
   if (CONFIG.asyncEnabled && !isTaskTool) {
     const onProgress = progressToken !== undefined
       ? ({ progress, total, message }) => {
+          if (signal?.aborted) return false;
           server.notification({
             method: "notifications/progress",
-            params: { progressToken, progress, total: total || 0, message },
+            params: { progressToken, progress, total, message },
           }).catch((error) => log.debug("Could not report progress", { error: error.message }));
+          return true;
         }
       : undefined;
 
@@ -388,6 +408,10 @@ async function callEditorTool(toolName, args, progressToken, editorPid) {
       args,
       {
         onProgress,
+        onTaskSubmitted: (taskId) => {
+          if (!taskRecovery.remember(taskId, toolName, editorPid) || !onProgress) return false;
+          return onProgress({ progress: 0, message: `Editor acknowledged task_id ${taskId}. Use unreal_recover_task if the response is interrupted.` });
+        },
         editorPid,
         pollIntervalMs: CONFIG.pollIntervalMs,
         asyncTimeoutMs: CONFIG.asyncTimeoutMs,
@@ -408,7 +432,7 @@ async function callEditorTool(toolName, args, progressToken, editorPid) {
   const displayData = result?.task ? { ...result.task, ...("data" in structuredContent ? { data: result.data } : {}) } : result?.data;
   const responseText = success
     ? message + (displayData ? "\n\n" + JSON.stringify(displayData) : "")
-    : `Error: ${message}`;
+    : `Error: ${message}` + (result?.task?.task_id ? "\n\n" + JSON.stringify(result.task) : "");
   const content = [{ type: "text", text: useDiscovery ? JSON.stringify(structuredContent) : responseText }];
 
   if (CONFIG.injectContext && success) {

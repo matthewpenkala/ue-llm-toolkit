@@ -9,6 +9,7 @@ Call `asset_audit` with a specific package or bounded folder scope. Example fold
 - Record whether `registry_gathering` is true and which packages report `dependencies_truncated`. Describe the audit as partial when either limits the evidence.
 - If another page is needed, use the returned `next_after_package` as `after_package` with the original scope and options. A stable registry is necessary for consistent pages.
 - Use the package and dependency records to separate redirectors and missing hard targets. The audit describes saved metadata and package availability. Keep diagnosis read-only unless the user requested repairs.
+- To explain how a saved map or asset depends on another package, look up `asset_reference_path` and pass mounted package names as `from_package` and `to_package`. Report the returned chain and its hard, game, and build flags. Treat an `incomplete` result as an unfinished search.
 
 ## Check Blueprint compilation
 

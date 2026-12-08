@@ -2,6 +2,8 @@
 
 The 1.2.1 baseline offered a full MCP tool list, individual asset checks, and Blueprint compilation reports reconstructed from node flags. The 1.3 work focuses on finding the right tool, inspecting saved package health, and obtaining compiler diagnostics an editor user can act on.
 
+See [dependency paths and task recovery](dependency-paths-and-task-recovery.md) for the follow-up research and the development branch's verification.
+
 ## Sources and choices
 
 The third-party GitHub links below identify source snapshots rechecked on 2026-12-08. The 1.3 release did not record the exact peer-repository revisions originally consulted. The peer implementations illustrate design choices. The experiment measured this toolkit's two configurations on its own live catalog.

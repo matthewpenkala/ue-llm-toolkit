@@ -123,7 +123,7 @@ FMCPToolResult FMCPTool_AssetReferencers::Execute(const TSharedRef<FJsonObject>&
 	FString Message;
 	if (Total == 0)
 	{
-		Message = FString::Printf(TEXT("No referencers found for '%s' - this asset appears unused"),
+		Message = FString::Printf(TEXT("No package referencers matched the selected filters for '%s'"),
 			*AssetData.AssetName.ToString());
 	}
 	else if (Count == Total)

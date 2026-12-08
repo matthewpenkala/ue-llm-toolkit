@@ -53,6 +53,8 @@ Project binding requires Toolkit 1.4 or later in the editor. The bridge verifies
 
 `MCP_SERIALIZE_CALLS=true` holds each tool call until its response settles, including the bridge's queue polling. A call canceled while waiting releases its queue slot. The setting applies to one bridge process. Once a tool has been dispatched, an interrupted response or client timeout leaves the native outcome uncertain. Pause dependent edits and check editor state or the native job's terminal result before continuing. For PIE, use a fresh output directory and check both terminal status and the new manifest.
 
+If the bridge returned a task ID, call `unreal_recover_task` on the same project-bound server to inspect it. [Task recovery workflow](dependency-paths-and-task-recovery.md#recover-an-acknowledged-task)
+
 ## Use Epic's native skill alongside the toolkit
 
 On stock UE 5.7.4, connect the toolkit for live calls. For map comparisons and cinematic review renders, use the [UE 5.7 workflow](ue57-review-workflow.md) with a separate native Movie Render Queue process.

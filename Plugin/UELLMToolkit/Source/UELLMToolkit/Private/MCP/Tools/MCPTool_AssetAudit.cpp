@@ -1,15 +1,12 @@
 #include "MCPTool_AssetAudit.h"
+#include "MCPAssetPackageRegistry.h"
 
 #include "AssetRegistry/ARFilter.h"
-#include "AssetRegistry/IAssetRegistry.h"
-#include "Misc/PackageName.h"
-#include "Misc/PackagePath.h"
-#include "Runtime/Launch/Resources/Version.h"
-#include "UObject/PackageResourceManager.h"
 
 namespace
 {
 	using namespace UE::AssetRegistry;
+	using namespace MCPAssetPackageRegistry;
 
 	constexpr int32 DefaultPackageLimit = 20;
 	constexpr int32 MaxPackageLimit = 100;
@@ -55,15 +52,6 @@ namespace
 		}
 		Out = static_cast<int32>(Number);
 		return true;
-	}
-
-	bool IsMountedContentPackage(const FString& PackageName)
-	{
-		return PackageName.Len() < NAME_SIZE
-			&& !FPackageName::IsScriptPackage(PackageName)
-			&& !FPackageName::IsMemoryPackage(PackageName)
-			&& FPackageName::IsValidLongPackageName(PackageName, /*bIncludeReadOnlyRoots=*/true)
-			&& !FPackageName::GetPackageMountPoint(PackageName).IsNone();
 	}
 
 	FString ParseQuery(const FJsonObject& Params, FAuditQuery& Query)
@@ -194,53 +182,6 @@ namespace
 		return bEnumerated;
 	}
 
-	enum class EPackageAvailability : uint8
-	{
-		Present,
-		Missing,
-		Unmounted
-	};
-
-	EPackageAvailability ProbePackage(FName Name)
-	{
-		FPackagePath Path;
-		if (!FPackagePath::TryFromPackageName(Name, Path) || !Path.IsMountedPath())
-		{
-			return EPackageAvailability::Unmounted;
-		}
-		// A stale registry entry may outlive a removed file. Query the package resource manager first.
-		if (IPackageResourceManager::Get().DoesPackageExist(Path)
-			|| FPackageName::DoesPackageExistEx(Path, FPackageName::EPackageLocationFilter::IoDispatcher)
-				!= FPackageName::EPackageLocationFilter::None)
-		{
-			return EPackageAvailability::Present;
-		}
-		return EPackageAvailability::Missing;
-	}
-
-	const TCHAR* AvailabilityName(EPackageAvailability Availability)
-	{
-		switch (Availability)
-		{
-		case EPackageAvailability::Present: return TEXT("available");
-		case EPackageAvailability::Missing: return TEXT("missing_on_disk");
-		default: return TEXT("unmounted");
-		}
-	}
-
-	bool IsHard(const FAssetDependency& Dependency)
-	{
-		return EnumHasAnyFlags(Dependency.Properties, EDependencyProperty::Hard);
-	}
-
-	bool IsRegistryGathering(const IAssetRegistry& Registry)
-	{
-#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION < 7
-		return Registry.IsLoadingAssets();
-#else
-		return Registry.IsGathering();
-#endif
-	}
 }
 
 FMCPToolInfo FMCPTool_AssetAudit::GetInfo() const
@@ -321,7 +262,7 @@ FMCPToolResult FMCPTool_AssetAudit::Execute(const TSharedRef<FJsonObject>& Param
 			const FAssetDependency& Dependency = Dependencies[Index];
 			const EPackageAvailability Availability = CheckAvailability(Dependency.AssetId.PackageName);
 			const bool bHard = IsHard(Dependency);
-			MissingHardEdges += bHard && Availability == EPackageAvailability::Missing ? 1 : 0;
+			MissingHardEdges += bHard && Availability == EPackageAvailability::MissingOnDisk ? 1 : 0;
 			TSharedRef<FJsonObject> Edge = MakeShared<FJsonObject>();
 			Edge->SetStringField(TEXT("package"), Dependency.AssetId.PackageName.ToString());
 			Edge->SetBoolField(TEXT("hard"), bHard);

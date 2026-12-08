@@ -25,6 +25,7 @@
 #include "Tools/MCPTool_AssetSearch.h"
 #include "Tools/MCPTool_AssetAudit.h"
 #include "Tools/MCPTool_AssetDependencies.h"
+#include "Tools/MCPTool_AssetReferencePath.h"
 #include "Tools/MCPTool_AssetReferencers.h"
 #include "Tools/MCPTool_EnhancedInput.h"
 #include "Tools/MCPTool_Character.h"
@@ -117,6 +118,7 @@ void FMCPToolRegistry::RegisterBuiltinTools()
 	RegisterTool(MakeShared<FMCPTool_AssetSearch>());
 	RegisterTool(MakeShared<FMCPTool_AssetAudit>());
 	RegisterTool(MakeShared<FMCPTool_AssetDependencies>());
+	RegisterTool(MakeShared<FMCPTool_AssetReferencePath>());
 	RegisterTool(MakeShared<FMCPTool_AssetReferencers>());
 
 	// Enhanced Input tools

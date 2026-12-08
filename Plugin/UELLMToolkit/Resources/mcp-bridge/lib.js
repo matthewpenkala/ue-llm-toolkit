@@ -175,6 +175,59 @@ export function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+const TERMINAL_TASK_STATES = new Set(["completed", "failed", "cancelled", "timed_out"]);
+const ACTIVE_TASK_STATES = new Set(["pending", "running"]);
+
+async function fetchTask(baseUrl, endpoint, timeoutMs, taskId, editorPid) {
+  return fetchEditorRequest(`${baseUrl}/mcp/tool/${endpoint}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ task_id: taskId }),
+  }, timeoutMs, editorPid);
+}
+
+function normalizeTaskResult(result, taskId, toolName, status) {
+  // Unreal wraps the actual tool payload in FMCPAsyncTask metadata.
+  const nativeTask = result?.data;
+  if (nativeTask?.task_id !== taskId || nativeTask.tool_name !== toolName
+    || nativeTask.status !== status || typeof nativeTask.success !== "boolean"
+    || result.success !== nativeTask.success) return null;
+  const { data, ...task } = nativeTask;
+  return { ...result, data, task };
+}
+
+export async function recoverUnrealTask(baseUrl, timeoutMs, receipt, editorPid) {
+  const { task_id: taskId, tool_name: toolName } = receipt;
+  const fail = (message) => ({ success: false, message, task: receipt });
+  try {
+    const statusResponse = await fetchTask(baseUrl, "task_status", timeoutMs, taskId, editorPid);
+    const report = await statusResponse.json();
+    if (!statusResponse.ok || report?.success !== true) {
+      return fail(`The editor could not read the recorded task: ${report?.message || `HTTP ${statusResponse.status}`}. It may have expired.`);
+    }
+    const task = report.data;
+    if (task?.task_id !== taskId || task.tool_name !== toolName) {
+      return fail("The editor returned status for a different task or tool.");
+    }
+    if (ACTIVE_TASK_STATES.has(task.status)) {
+      return { success: true, message: `Editor task is ${task.status}.`, task };
+    }
+    if (!TERMINAL_TASK_STATES.has(task.status)) return fail("The editor returned an unknown task status.");
+
+    const resultResponse = await fetchTask(baseUrl, "task_result", timeoutMs, taskId, editorPid);
+    const result = await resultResponse.json();
+    // The editor uses HTTP 400 for valid terminal failures as well as missing results.
+    const resultHttpStatus = resultResponse.ok || (resultResponse.status === 400 && result?.success === false);
+    const normalized = resultHttpStatus && normalizeTaskResult(result, taskId, toolName, task.status);
+    if (!normalized || normalized.success !== (task.status === "completed")) {
+      return fail("The editor did not return a matching task result. It may have expired.");
+    }
+    return normalized;
+  } catch (error) {
+    return fail(`Could not recover the recorded task: ${error.message}`);
+  }
+}
+
 /**
  * Execute a tool via Unreal's async task queue (task_submit → poll task_status → task_result).
  * Falls back to synchronous execution only when the editor lacks task_submit.
@@ -185,12 +238,14 @@ export function sleep(ms) {
  * @param {object} args - tool arguments
  * @param {object} [options]
  * @param {function} [options.onProgress] - callback({progress, total, message})
+ * @param {function} [options.onTaskSubmitted] - callback(taskId), true if initial progress was sent
  * @param {number}   [options.pollIntervalMs=2000] - poll interval
  * @param {number}   [options.asyncTimeoutMs=300000] - overall async timeout (5 min)
  */
 export async function executeUnrealToolAsync(baseUrl, timeoutMs, toolName, args, options = {}) {
   const {
     onProgress,
+    onTaskSubmitted,
     pollIntervalMs = 2000,
     asyncTimeoutMs = 300000,
     editorPid,
@@ -243,7 +298,9 @@ export async function executeUnrealToolAsync(baseUrl, timeoutMs, toolName, args,
   }
 
   // Step 2: Poll for completion
-  let lastProgress = -1;
+  let lastProgress = onTaskSubmitted?.(taskId) ? 0 : -1;
+  const task = { task_id: taskId, tool_name: toolName };
+  const trackingFailed = (message) => ({ success: false, message, task });
 
   while (remainingMs() > 0) {
     await sleep(Math.min(pollIntervalMs, remainingMs()));
@@ -253,21 +310,17 @@ export async function executeUnrealToolAsync(baseUrl, timeoutMs, toolName, args,
     let statusData;
     let taskStatus;
     try {
-      const statusResponse = await fetchEditorRequest(`${baseUrl}/mcp/tool/task_status`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ task_id: taskId }),
-      }, Math.min(timeoutMs, remaining), editorPid);
+      const statusResponse = await fetchTask(baseUrl, "task_status", Math.min(timeoutMs, remaining), taskId, editorPid);
       statusData = await statusResponse.json();
       if (statusResponse.status === 400 && statusData?.success === false) {
-        return { success: false, message: `Could not track task ${taskId}: ${statusData.message || statusData.error || "invalid task status"}` };
+        return trackingFailed(`Could not track task ${taskId}: ${statusData.message || statusData.error || "invalid task status"}`);
       }
       taskStatus = statusData?.data?.status ?? statusData?.status;
       if (!statusResponse.ok || typeof taskStatus !== "string") {
         throw new Error(`Invalid task status response (HTTP ${statusResponse.status})`);
       }
     } catch (error) {
-      if (error instanceof EditorChangedError) return { success: false, message: error.message };
+      if (error instanceof EditorChangedError) return trackingFailed(error.message);
       log.error("task_status poll failed", { taskId, error: error.message });
       continue;
     }
@@ -279,45 +332,29 @@ export async function executeUnrealToolAsync(baseUrl, timeoutMs, toolName, args,
     }
 
     // Check for terminal states
-    if (["completed", "failed", "cancelled", "timed_out"].includes(taskStatus)) {
+    if (TERMINAL_TASK_STATES.has(taskStatus)) {
       // Step 3: Retrieve result
       const resultBudget = remainingMs();
       if (resultBudget <= 0) break;
       try {
-        const resultResponse = await fetchEditorRequest(`${baseUrl}/mcp/tool/task_result`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ task_id: taskId }),
-        }, Math.min(timeoutMs, resultBudget), editorPid);
+        const resultResponse = await fetchTask(baseUrl, "task_result", Math.min(timeoutMs, resultBudget), taskId, editorPid);
         const resultData = await resultResponse.json();
         if (typeof resultData?.success !== "boolean") {
           throw new Error(`Invalid task result response (HTTP ${resultResponse.status})`);
         }
         log.debug("Task completed", { tool: toolName, taskId, status: taskStatus });
-        // Unreal's task_result wraps the actual tool payload in FMCPAsyncTask metadata.
-        const nativeTask = resultData.data;
-        if (nativeTask?.task_id === taskId && nativeTask.tool_name === toolName
-          && nativeTask.status === taskStatus && typeof nativeTask.success === "boolean") {
-          const { data, ...task } = nativeTask;
-          return { ...resultData, data, task };
-        }
-        return resultData;
+        const normalized = normalizeTaskResult(resultData, taskId, toolName, taskStatus);
+        if (normalized) return normalized;
+        return resultData.success ? resultData : { ...resultData, task };
       } catch (error) {
-        if (error instanceof EditorChangedError) return { success: false, message: error.message };
+        if (error instanceof EditorChangedError) return trackingFailed(error.message);
         log.error("task_result fetch failed", { taskId, error: error.message });
-        return {
-          success: false,
-          message: `Task ${taskStatus} but failed to retrieve result: ${error.message}`,
-        };
+        return trackingFailed(`Task ${taskStatus} but failed to retrieve result: ${error.message}`);
       }
     }
   }
 
-  // Async timeout exceeded
-  return {
-    success: false,
-    message: `Task timed out after ${asyncTimeoutMs}ms (task_id: ${taskId})`,
-  };
+  return trackingFailed(`The bridge stopped waiting after ${asyncTimeoutMs}ms; the editor task outcome is unknown (task_id: ${taskId}).`);
 }
 
 /**
