@@ -288,14 +288,18 @@ FMCPToolResult FMCPToolRegistry::ExecuteTool(const FString& ToolName, const TSha
 		TSharedPtr<FMCPToolResult> SharedResult = MakeShared<FMCPToolResult>();
 		TSharedPtr<FEvent, ESPMode::ThreadSafe> CompletionEvent = MakeShareable(FPlatformProcess::GetSynchEventFromPool(),
 			[](FEvent* Event) { FPlatformProcess::ReturnSynchEventToPool(Event); });
-		TSharedPtr<TAtomic<bool>, ESPMode::ThreadSafe> bTaskCompleted = MakeShared<TAtomic<bool>, ESPMode::ThreadSafe>(false);
+		TSharedPtr<TAtomic<bool>, ESPMode::ThreadSafe> ExecutionClaimed = MakeShared<TAtomic<bool>, ESPMode::ThreadSafe>(false);
 
 		// Copy the TSharedPtr by value to avoid capturing a raw pointer into the TMap
 		TSharedPtr<IMCPTool> ToolPtr = *FoundTool;
-		AsyncTask(ENamedThreads::GameThread, [SharedResult, ToolPtr, Params, CompletionEvent, bTaskCompleted]()
+		AsyncTask(ENamedThreads::GameThread, [SharedResult, ToolPtr, Params, CompletionEvent, ExecutionClaimed]()
 		{
+			// If the caller already timed out, skip the queued operation.
+			if (ExecutionClaimed->Exchange(true))
+			{
+				return;
+			}
 			*SharedResult = ToolPtr->Execute(Params);
-			*bTaskCompleted = true;
 			CompletionEvent->Trigger();
 		});
 
@@ -303,10 +307,13 @@ FMCPToolResult FMCPToolRegistry::ExecuteTool(const FString& ToolName, const TSha
 		const uint32 TimeoutMs = UnrealClaudeConstants::MCPServer::GameThreadTimeoutMs;
 		const bool bSignaled = CompletionEvent->Wait(TimeoutMs);
 
-		if (!bSignaled || !(*bTaskCompleted))
+		if (!bSignaled)
 		{
 			UE_LOG(LogUnrealClaude, Error, TEXT("Tool '%s' execution timed out after %d ms"), *ToolName, TimeoutMs);
-			return FMCPToolResult::Error(FString::Printf(TEXT("Tool execution timed out after %d seconds"), TimeoutMs / 1000));
+			const bool bAlreadyStarted = ExecutionClaimed->Exchange(true);
+			return FMCPToolResult::Error(bAlreadyStarted
+				? TEXT("Timed out waiting for a tool that started. Check editor state before retrying.")
+				: TEXT("Tool request expired before execution and was cancelled."));
 		}
 
 		// Copy result from shared storage
