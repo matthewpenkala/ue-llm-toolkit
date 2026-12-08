@@ -39,6 +39,8 @@ Discovery mode exposes `unreal_tool_search`, `unreal_tool_schema`, and `unreal_t
 
 If tools are missing, confirm the toolkit status URL returns the expected project and that the bridge entry points to the same port. Restart Codex after editing its config.
 
+With Toolkit 1.4 or later, set `MCP_EXPECTED_PROJECT_FILE` in the same environment table to bind calls to the exact `.uproject`. Set `MCP_SERIALIZE_CALLS = "true"` to sequence tool responses through this bridge. The settings work with Codex and Claude Code alike. [Project binding and call order](claude-code-setup.md#connect-to-the-exact-project)
+
 ## Use alongside Epic's Unreal MCP
 
 Epic's Unreal MCP is a separate editor plugin with a Streamable HTTP endpoint, normally `http://127.0.0.1:8000/mcp`. When both plugins are available, give them distinct server names and ports. If you already have a Codex config file, merge Epic's server entry into it. Epic documents its Codex config generator as write-once. [Epic's Unreal MCP setup and configuration reference](https://dev.epicgames.com/documentation/unreal-engine/unreal-mcp-in-unreal-editor)

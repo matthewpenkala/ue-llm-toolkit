@@ -44,6 +44,12 @@ Set `MCP_ALLOWED_TOOLS=asset_search,asset_audit,blueprint_query` in the MCP clie
 
 The [Codex setup guide](../../../../docs/codex-setup.md) includes working project and user configuration examples.
 
+## Project binding and call order
+
+Set `MCP_EXPECTED_PROJECT_FILE` to the absolute path of the intended `.uproject` on the bridge host. With Toolkit 1.4 or later and a loopback HTTP endpoint, the bridge rechecks the project before using the catalog or forwarding a call. It sends the verified editor PID with catalog and execution requests, including native queue submission, polling, and result retrieval. `unreal_status` reports `project_file` and `project_verified`.
+
+Set `MCP_SERIALIZE_CALLS=true` to hold each editor call until its response settles on this bridge. Calls canceled while waiting are skipped. Check the editor's own job status for operations such as PIE that can continue after the tool responds. [Claude Code companion and coexistence guide](../../../../docs/claude-code-setup.md)
+
 ---
 
 ## Available Tools

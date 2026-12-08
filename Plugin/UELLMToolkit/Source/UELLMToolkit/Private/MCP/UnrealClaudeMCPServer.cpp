@@ -11,8 +11,19 @@
 #include "IPAddress.h"
 #include "Interfaces/IPluginManager.h"
 #include "Dom/JsonObject.h"
+#include "HAL/PlatformProcess.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
+
+namespace
+{
+	bool MatchesEditorProcess(const FHttpServerRequest& Request)
+	{
+		const TArray<FString>* ExpectedPid = Request.Headers.Find(TEXT("x-ue-editor-pid"));
+		return !ExpectedPid || (ExpectedPid->Num() == 1 &&
+			(*ExpectedPid)[0] == LexToString(FPlatformProcess::GetCurrentProcessId()));
+	}
+}
 
 FUnrealClaudeMCPServer::FUnrealClaudeMCPServer()
 	: bIsRunning(false)
@@ -166,6 +177,11 @@ bool FUnrealClaudeMCPServer::HandleListTools(const FHttpServerRequest& Request, 
 		OnComplete(CreateErrorResponse(TEXT("The toolkit accepts native clients on loopback only"), EHttpServerResponseCodes::Forbidden));
 		return true;
 	}
+	if (!MatchesEditorProcess(Request))
+	{
+		OnComplete(CreateErrorResponse(TEXT("The requested editor process has changed"), EHttpServerResponseCodes::Conflict));
+		return true;
+	}
 
 	TSharedPtr<FJsonObject> ResponseJson = MakeShared<FJsonObject>();
 
@@ -227,9 +243,7 @@ bool FUnrealClaudeMCPServer::HandleExecuteTool(const FHttpServerRequest& Request
 		return true;
 	}
 
-	// Lifecycle clients can bind a mutating request to the editor they verified.
-	if (const TArray<FString>* ExpectedPid = Request.Headers.Find(TEXT("x-ue-editor-pid"));
-		ExpectedPid && (ExpectedPid->Num() != 1 || (*ExpectedPid)[0] != LexToString(FPlatformProcess::GetCurrentProcessId())))
+	if (!MatchesEditorProcess(Request))
 	{
 		OnComplete(CreateErrorResponse(TEXT("The requested editor process has changed"), EHttpServerResponseCodes::Conflict));
 		return true;
@@ -361,6 +375,13 @@ bool FUnrealClaudeMCPServer::HandleStatus(const FHttpServerRequest& Request, con
 	// Add project info
 	ResponseJson->SetStringField(TEXT("projectName"), FApp::GetProjectName());
 	ResponseJson->SetStringField(TEXT("projectDirectory"), FPaths::ConvertRelativePathToFull(FPaths::ProjectDir()));
+	if (!FPaths::GetProjectFilePath().IsEmpty())
+	{
+		ResponseJson->SetStringField(TEXT("projectFile"), FPaths::ConvertRelativePathToFull(FPaths::GetProjectFilePath()));
+	}
+	TSharedRef<FJsonObject> Capabilities = MakeShared<FJsonObject>();
+	Capabilities->SetBoolField(TEXT("editorPidBinding"), true);
+	ResponseJson->SetObjectField(TEXT("capabilities"), Capabilities);
 	ResponseJson->SetStringField(TEXT("engineVersion"), FEngineVersion::Current().ToString());
 
 	FString JsonString;

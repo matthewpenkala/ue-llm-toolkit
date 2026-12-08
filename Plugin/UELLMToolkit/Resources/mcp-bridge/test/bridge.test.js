@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { mkdtemp, realpath, rm, rmdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -24,6 +27,23 @@ function json(response, data, status = 200) {
   response.end(JSON.stringify(data));
 }
 
+async function projectFixture(t) {
+  const directory = await mkdtemp(join(tmpdir(), "ue-toolkit-test-"));
+  const files = ["Selected Project.uproject", "Other Project.uproject"].map((file) => join(directory, file));
+  t.after(async () => {
+    await Promise.all(files.map((file) => rm(file, { force: true })));
+    await rmdir(directory);
+  });
+  await Promise.all(files.map((file) => writeFile(file, "{}")));
+  return Promise.all(files.map((file) => realpath(file)));
+}
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
 async function connectBridge(t, unrealMcpUrl, options = {}) {
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -46,7 +66,7 @@ test("stdio bridge lists and calls a tool through the editor queue", { timeout: 
     requests.push({ path: request.url, args });
     switch (request.url) {
       case "/mcp/status":
-        return json(response, { projectName: "Fixture", engineVersion: "5.7.4" });
+        return json(response, { status: "running", projectName: "Fixture", engineVersion: "5.7.4" });
       case "/mcp/tools":
         return json(response, { tools: [{ name: "asset_search", description: "Find assets", parameters: [] }] });
       case "/mcp/tool/task_submit":
@@ -113,7 +133,7 @@ async function catalogFixture(t) {
     for await (const chunk of request) body.push(chunk);
     calls.push({ url: request.url, args: body.length ? JSON.parse(Buffer.concat(body)) : undefined });
     if (request.url === "/mcp/tools") return json(response, { tools: fixtureCatalog });
-    if (request.url === "/mcp/status") return json(response, { projectName: "Fixture", projectDirectory: "/tmp/Fixture", processId: 4321, engineVersion: "5.7.4" });
+    if (request.url === "/mcp/status") return json(response, { status: "running", projectName: "Fixture", projectDirectory: "/tmp/Fixture", processId: 4321, engineVersion: "5.7.4" });
     if (request.url === "/mcp/tool/asset_audit") {
       return json(response, { success: true, message: "Audit complete", data: { redirectors: [] } });
     }
@@ -181,7 +201,7 @@ test("a configured allowlist filters both direct and discovery calls", { timeout
 });
 
 test("an unavailable editor catalog is distinct from a successful empty search", { timeout: 8000 }, async (t) => {
-  const url = await serve(t, (request, response) => json(response, request.url === "/mcp/status" ? { projectName: "Fixture" } : {}));
+  const url = await serve(t, (request, response) => json(response, request.url === "/mcp/status" ? { status: "running", projectName: "Fixture" } : {}));
   const client = await connectBridge(t, url, { MCP_TOOL_MODE: "discovery" });
   const search = await client.callTool({ name: "unreal_tool_search", arguments: { query: "asset" } });
   assert.equal(search.isError, true);
@@ -190,6 +210,160 @@ test("an unavailable editor catalog is distinct from a successful empty search",
   assert.equal(status.isError, true);
   assert.equal(status.structuredContent.connected, true);
   assert.equal(status.structuredContent.total_tools, null);
+});
+
+test("project binding refuses a different .uproject in the same directory", { timeout: 8000 }, async (t) => {
+  const [expectedFile, otherFile] = await projectFixture(t);
+  const received = [];
+  let projectFile = otherFile;
+  let allowBinding = true;
+  const url = await serve(t, (request, response) => {
+    received.push(request.url);
+    if (request.url === "/mcp/status") {
+      return json(response, { status: "running", projectFile, processId: 4321, capabilities: { editorPidBinding: allowBinding } });
+    }
+    if (request.url === "/mcp/tools") {
+      assert.equal(request.headers["x-ue-editor-pid"], "4321");
+      return json(response, { tools: fixtureCatalog });
+    }
+    return json(response, {}, 404);
+  });
+  const client = await connectBridge(t, url, {
+    MCP_TOOL_MODE: "discovery", MCP_EXPECTED_PROJECT_FILE: expectedFile,
+  });
+
+  const status = await client.callTool({ name: "unreal_status" });
+  assert.equal(status.isError, true);
+  assert.equal(status.structuredContent.project_verified, false);
+  assert.equal(status.structuredContent.project_file, otherFile);
+  assert.match(status.structuredContent.message, /different project/);
+  const denied = await client.callTool({
+    name: "unreal_tool_call", arguments: { name: "asset_audit", arguments: { folder_path: "/Game" } },
+  });
+  assert.equal(denied.isError, true);
+  assert.deepEqual(received, ["/mcp/status", "/mcp/status"]);
+
+  projectFile = expectedFile;
+  allowBinding = false;
+  const olderPlugin = await client.callTool({ name: "unreal_status" });
+  assert.equal(olderPlugin.structuredContent.project_verified, false);
+  assert.match(olderPlugin.structuredContent.message, /does not support project binding/);
+  assert.equal(received.at(-1), "/mcp/status");
+  allowBinding = true;
+  const verified = await client.callTool({ name: "unreal_status" });
+  assert.equal(verified.structuredContent.project_verified, true);
+  assert.equal(verified.structuredContent.project_file, expectedFile);
+  assert.equal(received.at(-1), "/mcp/tools");
+});
+
+test("a verified PID covers queue phases and process changes stop without replay", { timeout: 8000 }, async (t) => {
+  const [projectFile] = await projectFixture(t);
+  const received = [];
+  let processId = 4321;
+  let switchAfterSubmit = false;
+  const url = await serve(t, (request, response) => {
+    const pid = request.headers["x-ue-editor-pid"];
+    received.push([request.url, pid]);
+    if (request.url === "/mcp/status") {
+      return json(response, { status: "running", projectFile, processId, capabilities: { editorPidBinding: true } });
+    }
+    if (pid !== String(processId)) return json(response, { success: false, error: "Wrong editor" }, 409);
+    if (request.url === "/mcp/tools") return json(response, { tools: fixtureCatalog });
+    if (request.url === "/mcp/tool/task_submit") {
+      if (switchAfterSubmit) processId = 4322;
+      return json(response, { success: true, data: { task_id: "verified-task" } });
+    }
+    if (request.url === "/mcp/tool/task_status") return json(response, { success: true, data: { status: "completed" } });
+    if (request.url === "/mcp/tool/task_result") return json(response, { success: true, data: { packages: [] } });
+    return json(response, {}, 404);
+  });
+  const client = await connectBridge(t, url, {
+    MCP_TOOL_MODE: "discovery", MCP_EXPECTED_PROJECT_FILE: projectFile,
+  });
+  const audit = () => client.callTool({ name: "unreal_tool_call", arguments: { name: "asset_audit" } });
+  assert.equal((await audit()).isError, false);
+  assert.deepEqual(received, [
+    ["/mcp/status", undefined], ["/mcp/tools", "4321"], ["/mcp/tool/task_submit", "4321"],
+    ["/mcp/tool/task_status", "4321"], ["/mcp/tool/task_result", "4321"],
+  ]);
+
+  received.length = 0;
+  switchAfterSubmit = true;
+  const changed = await audit();
+  assert.equal(changed.isError, true);
+  assert.match(changed.structuredContent.message, /process changed/);
+  assert.deepEqual(received, [
+    ["/mcp/status", undefined], ["/mcp/tools", "4321"], ["/mcp/tool/task_submit", "4321"],
+    ["/mcp/tool/task_status", "4321"],
+  ]);
+});
+
+test("a restarted editor invalidates the full-mode catalog and pins direct calls", { timeout: 8000 }, async (t) => {
+  const [projectFile] = await projectFixture(t);
+  let processId = 4321;
+  const calls = [];
+  const url = await serve(t, (request, response) => {
+    if (request.url === "/mcp/status") {
+      return json(response, { status: "running", projectFile, processId, capabilities: { editorPidBinding: true } });
+    }
+    const pid = request.headers["x-ue-editor-pid"];
+    assert.equal(pid, String(processId));
+    calls.push([request.url, pid]);
+    if (request.url === "/mcp/tools") {
+      return json(response, { tools: fixtureCatalog.filter(({ name }) => name === (processId === 4321 ? "asset_audit" : "widget_editor")) });
+    }
+    return json(response, { success: true, data: { project: projectFile } });
+  });
+  const client = await connectBridge(t, url, {
+    MCP_EXPECTED_PROJECT_FILE: projectFile, MCP_ASYNC_ENABLED: "false",
+  });
+  const original = await client.listTools();
+  assert.ok(original.tools.some(({ name }) => name === "unreal_asset_audit"));
+  processId = 4322;
+  await assert.rejects(client.callTool({ name: "unreal_asset_audit" }), { code: -32602 });
+  assert.equal((await client.callTool({ name: "unreal_widget_editor" })).isError, false);
+  assert.deepEqual(calls, [
+    ["/mcp/tools", "4321"], ["/mcp/tools", "4322"], ["/mcp/tool/widget_editor", "4322"],
+  ]);
+});
+
+test("serialized calls wait for completion and skip canceled queued work", { timeout: 8000 }, async (t) => {
+  const started = deferred();
+  const released = deferred();
+  const calls = [];
+  t.after(() => released.resolve());
+  const url = await serve(t, async (request, response) => {
+    if (request.url === "/mcp/status") return json(response, { status: "running" });
+    if (request.url === "/mcp/tools") return json(response, { tools: fixtureCatalog });
+    const body = [];
+    for await (const chunk of request) body.push(chunk);
+    const { label } = JSON.parse(Buffer.concat(body));
+    calls.push(label);
+    if (label === "first") {
+      started.resolve();
+      await released.promise;
+    }
+    return json(response, { success: true, message: label });
+  });
+  const client = await connectBridge(t, url, { MCP_SERIALIZE_CALLS: "true", MCP_ASYNC_ENABLED: "false" });
+  await client.listTools();
+  const call = (label, signal) => client.callTool(
+    { name: "unreal_asset_audit", arguments: { label } }, undefined, { signal },
+  );
+  const first = call("first");
+  await started.promise;
+  const controller = new AbortController();
+  const cancelled = assert.rejects(call("cancelled", controller.signal));
+  const last = call("last");
+  await client.ping();
+  assert.deepEqual(calls, ["first"]);
+  controller.abort();
+  await cancelled;
+  await client.ping();
+  released.resolve();
+  const results = await Promise.all([first, last]);
+  assert.deepEqual(results.map(({ structuredContent }) => structuredContent.message), ["first", "last"]);
+  assert.deepEqual(calls, ["first", "last"]);
 });
 
 test("an incomplete submission response times out without replaying the mutation", { timeout: 4000 }, async (t) => {

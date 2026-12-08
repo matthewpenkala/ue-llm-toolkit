@@ -1,0 +1,12 @@
+{
+  "name": "ue-toolkit-local",
+  "description": "Claude Code workflows for UE LLM Toolkit.",
+  "owner": { "name": "Matthew Penkala" },
+  "plugins": [
+    {
+      "name": "ue-toolkit",
+      "source": "./Integrations/ClaudeCode",
+      "description": "Run project-scoped Unreal asset audits, Blueprint diagnostics, and PIE verification."
+    }
+  ]
+}

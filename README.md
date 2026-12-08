@@ -266,6 +266,10 @@ Set `UNREAL_MCP_URL=http://127.0.0.1:3001` in the client's MCP configuration whe
 
 Set `MCP_TOOL_MODE=discovery` to list a small set of tools for search, schema lookup, and invocation. An optional `MCP_ALLOWED_TOOLS` list restricts which editor tools this bridge will forward. See the [Codex setup guide](docs/codex-setup.md) for a project-scoped configuration and instructions for using the toolkit alongside Epic's Unreal MCP.
 
+The [Claude Code companion](docs/claude-code-setup.md) adds an explicit editor workflow for audits, Blueprint diagnostics, and PIE. The guide includes exact project binding, optional call serialization, and setup alongside Epic's Unreal Engine Skills.
+
+In Claude Code 2.1.275 or later, install the companion with `/plugin install ue-toolkit --marketplace matthewpenkala/ue-llm-toolkit`. Use the guide for project-scoped installation and MCP configuration.
+
 ### Build Script — `build.sh`
 
 Smart build dispatcher that auto-detects your editor/VS state and picks the right strategy. No hardcoded paths — it finds your `.uproject`, `.sln`, Visual Studio, and UBT automatically.

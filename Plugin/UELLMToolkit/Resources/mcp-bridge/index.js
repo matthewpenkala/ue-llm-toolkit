@@ -12,6 +12,8 @@
  *   INJECT_CONTEXT - Enable automatic context injection on tool calls (default: false)
  *   MCP_TOOL_MODE - "full" or "discovery" (default: full)
  *   MCP_ALLOWED_TOOLS - Optional comma-separated editor tool names
+ *   MCP_EXPECTED_PROJECT_FILE - Optional absolute .uproject to bind editor requests to
+ *   MCP_SERIALIZE_CALLS - Process one editor tool call at a time through this bridge
  */
 
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -41,8 +43,9 @@ import {
   checkUnrealConnection as _checkUnrealConnection,
 } from "./lib.js";
 import { describeTool, discoveryTools, isExposedTool, parseAllowedTools, searchCatalog } from "./tool-catalog.js";
+import { createCallQueue, loadExpectedProject, verifyEditorTarget } from "./editor-target.js";
 
-const BRIDGE_VERSION = "1.4.0";
+const BRIDGE_VERSION = "1.5.0";
 
 // Configuration with defaults
 const CONFIG = {
@@ -54,21 +57,44 @@ const CONFIG = {
   pollIntervalMs: parseInt(process.env.MCP_POLL_INTERVAL_MS, 10) || 2000,
   toolMode: process.env.MCP_TOOL_MODE ?? "full",
   allowedTools: parseAllowedTools(process.env.MCP_ALLOWED_TOOLS),
+  serializeCalls: process.env.MCP_SERIALIZE_CALLS === "true",
 };
 
 if (CONFIG.toolMode !== "full" && CONFIG.toolMode !== "discovery") {
   throw new Error("MCP_TOOL_MODE must be full or discovery");
 }
 const useDiscovery = CONFIG.toolMode === "discovery";
-let lastFullCatalogNames = new Set();
+const queueEditorCall = createCallQueue(CONFIG.serializeCalls);
+let expectedProject = null;
+let fullCatalog = { names: new Set(), editorPid: undefined };
 
 // Bind CONFIG values to library functions for convenience
-const fetchUnrealTools = async () => {
-  const tools = await _fetchUnrealTools(CONFIG.unrealMcpUrl, CONFIG.requestTimeoutMs);
-  return tools?.filter((tool) => isExposedTool(tool?.name, CONFIG.allowedTools, useDiscovery)) ?? null;
-};
-const executeUnrealTool = (toolName, args) => _executeUnrealTool(CONFIG.unrealMcpUrl, CONFIG.requestTimeoutMs, toolName, args);
 const checkUnrealConnection = () => _checkUnrealConnection(CONFIG.unrealMcpUrl, CONFIG.requestTimeoutMs);
+
+async function acquireTarget() {
+  if (!expectedProject) return {};
+  return verifyEditorTarget(await checkUnrealConnection(), expectedProject);
+}
+
+async function readCatalog(editorPid) {
+  try {
+    const tools = await _fetchUnrealTools(CONFIG.unrealMcpUrl, CONFIG.requestTimeoutMs, editorPid);
+    if (tools) {
+      return { tools: tools.filter((tool) => isExposedTool(tool?.name, CONFIG.allowedTools, useDiscovery)) };
+    }
+    return { error: "Could not read the editor tool catalog. Check unreal_status." };
+  } catch (error) {
+    return { error: error.message };
+  }
+}
+
+function rememberCatalog(tools, editorPid) {
+  fullCatalog = { names: new Set(tools?.map((tool) => tool.name)), editorPid };
+}
+
+async function runEditorCall(operation, signal) {
+  return queueEditorCall(operation, signal) ?? toolError("The bridge call queue is full. Wait for the current calls to complete.");
+}
 
 const statusTool = {
   name: "unreal_status",
@@ -122,18 +148,20 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
   }
 
   const status = await checkUnrealConnection();
+  const target = verifyEditorTarget(status, expectedProject);
 
-  if (!status.connected) {
-    log.info("Unreal not connected", { reason: status.reason });
+  if (!status.connected || target.error) {
+    rememberCatalog();
+    log.info("Editor catalog unavailable", { reason: target.error || status.reason });
     return {
       tools: [
-        { ...statusTool, description: statusTool.description + " Currently disconnected. Start Unreal Editor with the toolkit enabled." },
+        { ...statusTool, description: statusTool.description + " Check the configured editor before using its tools." },
       ],
     };
   }
 
-  const unrealTools = await fetchUnrealTools();
-  lastFullCatalogNames = new Set(unrealTools?.map((tool) => tool.name));
+  const { tools: unrealTools } = await readCatalog(target.editorPid);
+  rememberCatalog(unrealTools, target.editorPid);
   const mcpTools = [
     { ...statusTool, description: `${statusTool.description} Connected to ${status.projectName || "Unknown Project"} (${status.engineVersion || "Unknown"}).` },
     ...(unrealTools ?? []).map((tool) => describeTool(tool, `unreal_${tool.name}`)),
@@ -145,8 +173,10 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
 });
 
 // Handle call_tool request
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
+server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
   const { name, arguments: args } = request.params;
+  const signal = extra?.signal;
+  const progressToken = request.params._meta?.progressToken;
 
   if (useDiscovery && name === "unreal_tool_search") {
     const { query, limit = 5, read_only: readOnly = false } = args ?? {};
@@ -154,8 +184,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       || !Number.isInteger(limit) || limit < 1 || limit > 12 || typeof readOnly !== "boolean") {
       return toolError("Use a nonempty query of up to 256 characters, a limit from 1 to 12, and an optional read_only boolean.");
     }
-    const tools = await fetchUnrealTools();
-    if (tools === null) return toolError("Could not read the editor tool catalog. Check unreal_status.");
+    const target = await acquireTarget();
+    if (target.error) return toolError(target.error);
+    const { tools, error } = await readCatalog(target.editorPid);
+    if (error) return toolError(error);
     return catalogResult({ matches: searchCatalog(tools, query, { limit, readOnly }) });
   }
 
@@ -167,10 +199,18 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     if (name === "unreal_tool_call" && (!toolArgs || typeof toolArgs !== "object" || Array.isArray(toolArgs))) {
       return toolError("Tool arguments must be a JSON object.");
     }
-    const tool = (await fetchUnrealTools())?.find((entry) => entry.name === toolName);
-    if (!tool) return toolError(`Editor tool '${toolName}' is unavailable. Check unreal_status and search again.`);
-    if (name === "unreal_tool_schema") return catalogResult({ tool: describeTool(tool) });
-    return callEditorTool(toolName, toolArgs, request.params._meta?.progressToken);
+    const useTool = async () => {
+      const target = await acquireTarget();
+      if (target.error) return toolError(target.error);
+      const { tools, error } = await readCatalog(target.editorPid);
+      if (error) return toolError(error);
+      const tool = tools.find((entry) => entry.name === toolName);
+      if (!tool) return toolError(`Editor tool '${toolName}' is unavailable. Check unreal_status and search again.`);
+      if (name === "unreal_tool_schema") return catalogResult({ tool: describeTool(tool) });
+      signal?.throwIfAborted();
+      return callEditorTool(toolName, toolArgs, progressToken, target.editorPid);
+    };
+    return name === "unreal_tool_schema" ? useTool() : runEditorCall(useTool, signal);
   }
 
   // Handle UE context request
@@ -245,68 +285,66 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   // Handle status check
   if (name === "unreal_status") {
     const status = await checkUnrealConnection();
-    if (status.connected) {
-      const unrealTools = await fetchUnrealTools();
-      const categories = {};
-      const brokenTools = [];
-
-      for (const tool of unrealTools ?? []) {
-        let category = "utility";
-        if (tool.name.startsWith("blueprint_")) category = "blueprint";
-        else if (tool.name.startsWith("anim_blueprint")) category = "animation";
-        else if (tool.name.startsWith("asset_")) category = "asset";
-        else if (tool.name.startsWith("task_")) category = "task_queue";
-        else if (tool.name.includes("actor") || tool.name.includes("spawn") || tool.name.includes("move") || tool.name.includes("level")) category = "actor";
-
-        categories[category] = (categories[category] || 0) + 1;
-
-        if (typeof tool.description !== "string" || tool.description.length < 5) {
-          brokenTools.push({ name: tool.name, issue: "missing description" });
-        }
-      }
-
-      const contextCategories = listCategories();
-      const testContext = loadContextForCategory("animation");
-      const contextStatus = testContext
-        ? `OK (${contextCategories.length} categories: ${contextCategories.join(", ")})`
-        : "FAILED - context files not loading";
-
-      const response = {
-        connected: true,
-        project: status.projectName,
-        project_directory: status.projectDirectory,
-        process_id: status.processId,
-        engine: status.engineVersion,
-        toolkit_version: status.version,
-        context_system: contextStatus,
-        tool_summary: categories,
-        total_tools: unrealTools?.length ?? null,
-        message: unrealTools === null
-          ? "Unreal Editor connected, but its tool catalog is unavailable."
-          : "Unreal Editor connected. The catalog lists tools available to this bridge.",
-      };
-
-      if (brokenTools.length > 0) {
-        response.broken_tools = brokenTools;
-        response.message = `Unreal Editor connected. ${brokenTools.length} tool(s) have issues.`;
-      }
-
-      return { ...catalogResult(response), isError: unrealTools === null };
-    } else {
+    const target = verifyEditorTarget(status, expectedProject);
+    const identity = {
+      connected: status.connected,
+      project: status.projectName,
+      project_directory: status.projectDirectory,
+      project_file: status.projectFile,
+      expected_project_file: expectedProject?.file,
+      process_id: status.processId,
+      engine: status.engineVersion,
+      toolkit_version: status.version,
+      reason: status.reason,
+      project_verified: false,
+      serialize_calls: CONFIG.serializeCalls,
+    };
+    if (target.error || !status.connected) {
       return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify({
-              connected: false,
-              reason: status.reason,
-              message: "Unreal Editor is not running or the plugin is not enabled. Please start Unreal Editor with the plugin.",
-            }, null, 2),
-          },
-        ],
+        ...catalogResult({ ...identity, message: target.error || status.reason || "Unreal Editor is disconnected." }),
         isError: true,
       };
     }
+    const { tools: unrealTools, error } = await readCatalog(target.editorPid);
+    const categories = {};
+    const brokenTools = [];
+
+    for (const tool of unrealTools ?? []) {
+      let category = "utility";
+      if (tool.name.startsWith("blueprint_")) category = "blueprint";
+      else if (tool.name.startsWith("anim_blueprint")) category = "animation";
+      else if (tool.name.startsWith("asset_")) category = "asset";
+      else if (tool.name.startsWith("task_")) category = "task_queue";
+      else if (tool.name.includes("actor") || tool.name.includes("spawn") || tool.name.includes("move") || tool.name.includes("level")) category = "actor";
+
+      categories[category] = (categories[category] || 0) + 1;
+
+      if (typeof tool.description !== "string" || tool.description.length < 5) {
+        brokenTools.push({ name: tool.name, issue: "missing description" });
+      }
+    }
+
+    const contextCategories = listCategories();
+    const testContext = loadContextForCategory("animation");
+    const contextStatus = testContext
+      ? `OK (${contextCategories.length} categories: ${contextCategories.join(", ")})`
+      : "FAILED - context files not loading";
+
+    const response = {
+      ...identity,
+      project_verified: target.editorPid !== undefined && !error,
+      context_system: contextStatus,
+      tool_summary: categories,
+      total_tools: unrealTools?.length ?? null,
+      message: error || "Unreal Editor connected. The catalog lists tools available to this bridge.",
+    };
+
+    if (brokenTools.length > 0) {
+      response.broken_tools = brokenTools;
+      response.message = `Unreal Editor connected. ${brokenTools.length} tool(s) have issues.`;
+    }
+
+    return { ...catalogResult(response), isError: Boolean(error) };
   }
 
   // Strip "unreal_" prefix to get actual tool name
@@ -314,16 +352,21 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   if (useDiscovery || !name.startsWith("unreal_") || !isExposedTool(toolName, CONFIG.allowedTools, false)) {
     throw unavailableTool(name);
   }
-  if (!lastFullCatalogNames.has(toolName)) {
-    const tools = await fetchUnrealTools();
-    if (tools === null) return toolError("Could not read the editor tool catalog. Check unreal_status.");
-    lastFullCatalogNames = new Set(tools.map((tool) => tool.name));
-    if (!lastFullCatalogNames.has(toolName)) throw unavailableTool(name);
-  }
-  return callEditorTool(toolName, args, request.params._meta?.progressToken);
+  return runEditorCall(async () => {
+    const target = await acquireTarget();
+    if (target.error) return toolError(target.error);
+    if (fullCatalog.editorPid !== target.editorPid || !fullCatalog.names.has(toolName)) {
+      const { tools, error } = await readCatalog(target.editorPid);
+      if (error) return toolError(error);
+      rememberCatalog(tools, target.editorPid);
+      if (!fullCatalog.names.has(toolName)) throw unavailableTool(name);
+    }
+    signal?.throwIfAborted();
+    return callEditorTool(toolName, args, progressToken, target.editorPid);
+  }, signal);
 });
 
-async function callEditorTool(toolName, args, progressToken) {
+async function callEditorTool(toolName, args, progressToken, editorPid) {
   // Tools excluded from auto-async: task_* tools are the async infrastructure itself
   const isTaskTool = toolName.startsWith("task_");
 
@@ -345,12 +388,13 @@ async function callEditorTool(toolName, args, progressToken) {
       args,
       {
         onProgress,
+        editorPid,
         pollIntervalMs: CONFIG.pollIntervalMs,
         asyncTimeoutMs: CONFIG.asyncTimeoutMs,
       }
     );
   } else {
-    result = await executeUnrealTool(toolName, args);
+    result = await _executeUnrealTool(CONFIG.unrealMcpUrl, CONFIG.requestTimeoutMs, toolName, args, editorPid);
   }
 
   const success = result?.success === true;
@@ -386,6 +430,7 @@ async function callEditorTool(toolName, args, progressToken) {
 
 // Start the server
 async function main() {
+  expectedProject = await loadExpectedProject(process.env.MCP_EXPECTED_PROJECT_FILE, CONFIG.unrealMcpUrl);
   const transport = new StdioServerTransport();
   await server.connect(transport);
 
@@ -405,6 +450,8 @@ async function main() {
     contextCategories: categories,
     toolMode: CONFIG.toolMode,
     restrictedTools: CONFIG.allowedTools?.size ?? null,
+    projectBinding: expectedProject !== null,
+    serializeCalls: CONFIG.serializeCalls,
   });
 }
 

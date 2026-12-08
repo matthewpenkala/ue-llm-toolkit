@@ -1,0 +1,9 @@
+{
+  "name": "ue-toolkit",
+  "version": "1.0.0",
+  "description": "Project-scoped Unreal editor workflows for UE LLM Toolkit, including asset audits, Blueprint diagnostics, and PIE verification.",
+  "author": { "name": "Matthew Penkala" },
+  "homepage": "https://github.com/matthewpenkala/ue-llm-toolkit",
+  "repository": "https://github.com/matthewpenkala/ue-llm-toolkit",
+  "license": "MIT"
+}

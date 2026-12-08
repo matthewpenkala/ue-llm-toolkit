@@ -116,6 +116,13 @@ printf '%s\n' "$*" >> "$UE_TEST_ACTIONS"
         self.assertIn("belongs to a different project", refused.stderr)
         self.assertTrue(all(method == "GET" for method, _, _ in self.calls))
 
+    def test_save_rejects_a_different_project_file_in_the_same_directory(self):
+        self.status["projectFile"] = str(self.project / "Other.uproject")
+        refused = self.tool("save")
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("belongs to a different project", refused.stderr)
+        self.assertTrue(all(method == "GET" for method, _, _ in self.calls))
+
     def test_malformed_status_and_missing_pid_refuse_to_close(self):
         for status, diagnostic in [
             (b"not JSON", "Invalid toolkit status response"),
