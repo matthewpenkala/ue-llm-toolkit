@@ -16,24 +16,13 @@ export const log = {
 };
 
 /**
- * Fetch with timeout using AbortController
+ * Fetch with a deadline that also applies while reading the response body.
  * @param {string} url - URL to fetch
  * @param {object} options - fetch options
  * @param {number} timeoutMs - timeout in milliseconds
  */
 export async function fetchWithTimeout(url, options = {}, timeoutMs = 30000) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    const response = await fetch(url, {
-      ...options,
-      signal: controller.signal,
-    });
-    return response;
-  } finally {
-    clearTimeout(timeout);
-  }
+  return fetch(url, { ...options, redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
 }
 
 /**
@@ -50,7 +39,7 @@ export async function fetchUnrealTools(baseUrl, timeoutMs) {
     const data = await response.json();
     return data.tools || [];
   } catch (error) {
-    if (error.name === "AbortError") {
+    if (error.name === "TimeoutError" || error.name === "AbortError") {
       log.error("Request timeout fetching tools", { url: `${baseUrl}/mcp/tools` });
     } else {
       log.error("Failed to fetch tools from Unreal", { error: error.message });
@@ -81,7 +70,7 @@ export async function executeUnrealTool(baseUrl, timeoutMs, toolName, args) {
     log.debug("Tool executed", { tool: toolName, success: data.success });
     return data;
   } catch (error) {
-    const errorMessage = error.name === "AbortError"
+    const errorMessage = error.name === "TimeoutError" || error.name === "AbortError"
       ? `Request timeout after ${timeoutMs}ms`
       : error.message;
     log.error("Tool execution failed", { tool: toolName, error: errorMessage });
@@ -106,7 +95,7 @@ export async function checkUnrealConnection(baseUrl, timeoutMs) {
     }
     return { connected: false, reason: `HTTP ${response.status}` };
   } catch (error) {
-    const reason = error.name === "AbortError" ? "timeout" : error.message;
+    const reason = error.name === "TimeoutError" || error.name === "AbortError" ? "timeout" : error.message;
     return { connected: false, reason };
   }
 }
@@ -156,7 +145,7 @@ export function sleep(ms) {
 
 /**
  * Execute a tool via Unreal's async task queue (task_submit → poll task_status → task_result).
- * Falls back to synchronous executeUnrealTool() if task_submit fails.
+ * Falls back to synchronous execution only when the editor lacks task_submit.
  *
  * @param {string} baseUrl - Unreal MCP server base URL
  * @param {number} timeoutMs - per-request HTTP timeout in milliseconds
@@ -187,16 +176,21 @@ export async function executeUnrealToolAsync(baseUrl, timeoutMs, toolName, args,
       }),
     }, timeoutMs);
 
-    const submitData = await submitResponse.json();
-    if (!submitData.success || !submitData.data?.task_id) {
-      log.debug("task_submit failed or no task_id, falling back to sync", { tool: toolName });
+    if (submitResponse.status === 404) {
+      await submitResponse.body?.cancel();
       return executeUnrealTool(baseUrl, timeoutMs, toolName, args);
+    }
+    const submitData = await submitResponse.json();
+    if (submitResponse.status === 400 && submitData.message === "Tool 'task_submit' not found") {
+      return executeUnrealTool(baseUrl, timeoutMs, toolName, args);
+    }
+    if (!submitResponse.ok || !submitData.success || !submitData.data?.task_id) {
+      return { success: false, message: submitData.message || `Task submission failed (HTTP ${submitResponse.status})` };
     }
     taskId = submitData.data.task_id;
     log.debug("Task submitted", { tool: toolName, taskId });
   } catch (error) {
-    log.debug("task_submit error, falling back to sync", { tool: toolName, error: error.message });
-    return executeUnrealTool(baseUrl, timeoutMs, toolName, args);
+    return { success: false, message: `Task submission outcome is unknown: ${error.message}` };
   }
 
   // Step 2: Poll for completion
@@ -204,7 +198,9 @@ export async function executeUnrealToolAsync(baseUrl, timeoutMs, toolName, args,
   let pollCount = 0;
 
   while (Date.now() < deadline) {
-    await sleep(pollIntervalMs);
+    await sleep(Math.min(pollIntervalMs, deadline - Date.now()));
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
     pollCount++;
 
     let statusData;
@@ -213,7 +209,7 @@ export async function executeUnrealToolAsync(baseUrl, timeoutMs, toolName, args,
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ task_id: taskId }),
-      }, timeoutMs);
+      }, Math.min(timeoutMs, remaining));
       statusData = await statusResponse.json();
     } catch (error) {
       log.error("task_status poll failed", { taskId, error: error.message });
