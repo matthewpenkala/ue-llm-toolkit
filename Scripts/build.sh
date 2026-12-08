@@ -7,7 +7,7 @@
 #   --live  Force live coding (editor must be running)
 #   --vs    Force VS build
 #   --clean Close editor + VS build
-#   --full  Full rebuild: close editor, close VS, regenerate project files, build
+#   --full  Full rebuild: close the project editor, regenerate project files, build
 #
 # Stdout: minimal status lines for LLM consumption
 # Full output: /tmp/ue-build.log
@@ -224,9 +224,6 @@ do_full_rebuild() {
       return 1
     }
   fi
-
-  taskkill //F //IM devenv.exe >> "$LOG" 2>&1 || true
-  sleep 2
 
   status "[BUILDING] Regenerating project files..."
   "$ubt" -ProjectFiles -Project="$UPROJECT" -Game >> "$LOG" 2>&1
