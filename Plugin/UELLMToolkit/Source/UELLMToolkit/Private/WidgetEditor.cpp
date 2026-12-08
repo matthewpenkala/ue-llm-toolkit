@@ -1091,6 +1091,41 @@ TSharedPtr<FJsonObject> FWidgetEditor::RemoveWidget(UWidgetBlueprint* WBP, const
 // SetWidgetProperty
 // ============================================================================
 
+static FString ReadWidgetTransformFields(const FJsonObject& Properties, const TCHAR* Key,
+	const TMap<FString, double*>& Components, bool& bHasValues)
+{
+	bHasValues = false;
+	if (!Properties.HasField(Key))
+	{
+		return FString();
+	}
+
+	const TSharedPtr<FJsonObject>* Fields = nullptr;
+	if (!Properties.TryGetObjectField(Key, Fields) || !Fields || !Fields->IsValid())
+	{
+		return FString::Printf(TEXT("%s must be an object"), Key);
+	}
+
+	for (const auto& Field : (*Fields)->Values)
+	{
+		const FString Name(Field.Key);
+		double* const* Destination = Components.Find(Name);
+		double Value = 0.0;
+		if (!Destination)
+		{
+			return FString::Printf(TEXT("Unknown %s field: %s"), Key, *Name);
+		}
+		if (!Field.Value || Field.Value->Type != EJson::Number || !Field.Value->TryGetNumber(Value)
+			|| !FMath::IsFinite(Value) || FMath::Abs(Value) > TNumericLimits<float>::Max())
+		{
+			return FString::Printf(TEXT("%s.%s must be a finite number in float range"), Key, *Name);
+		}
+		**Destination = Value;
+		bHasValues = true;
+	}
+	return FString();
+}
+
 TSharedPtr<FJsonObject> FWidgetEditor::SetWidgetProperty(UWidgetBlueprint* WBP, const FString& WidgetName,
 	const TSharedPtr<FJsonObject>& Properties)
 {
@@ -1103,6 +1138,37 @@ TSharedPtr<FJsonObject> FWidgetEditor::SetWidgetProperty(UWidgetBlueprint* WBP, 
 	if (!Widget)
 	{
 		return ErrorResult(FString::Printf(TEXT("Widget not found: %s"), *WidgetName));
+	}
+	if (!Properties.IsValid())
+	{
+		return ErrorResult(TEXT("Widget properties must be an object"));
+	}
+
+	FWidgetTransform Transform = Widget->GetRenderTransform();
+	FVector2D Pivot = Widget->GetRenderTransformPivot();
+	double Angle = Transform.Angle;
+	bool bHasTransform = false;
+	bool bHasPivot = false;
+	FString TransformError = ReadWidgetTransformFields(*Properties, TEXT("render_transform"), {
+		{TEXT("angle"), &Angle},
+		{TEXT("translation_x"), &Transform.Translation.X}, {TEXT("translation_y"), &Transform.Translation.Y},
+		{TEXT("scale_x"), &Transform.Scale.X}, {TEXT("scale_y"), &Transform.Scale.Y},
+		{TEXT("shear_x"), &Transform.Shear.X}, {TEXT("shear_y"), &Transform.Shear.Y}
+	}, bHasTransform);
+	if (!TransformError.IsEmpty())
+	{
+		return ErrorResult(TransformError);
+	}
+	TransformError = ReadWidgetTransformFields(*Properties, TEXT("render_transform_pivot"), {
+		{TEXT("x"), &Pivot.X}, {TEXT("y"), &Pivot.Y}
+	}, bHasPivot);
+	if (!TransformError.IsEmpty())
+	{
+		return ErrorResult(TransformError);
+	}
+	if (bHasTransform || bHasPivot)
+	{
+		Widget->Modify();
 	}
 
 	TArray<FString> SetProperties;
@@ -1143,32 +1209,15 @@ TSharedPtr<FJsonObject> FWidgetEditor::SetWidgetProperty(UWidgetBlueprint* WBP, 
 		}
 	}
 
-	// Render transform, any widget. Fields left out keep their current value:
-	// {"render_transform": {"angle": 90, "translation_x": 0, "translation_y": 0, "scale_x": 1, "scale_y": 1, "shear_x": 0, "shear_y": 0}}
-	const TSharedPtr<FJsonObject>* RTObj = nullptr;
-	if (Properties->TryGetObjectField(TEXT("render_transform"), RTObj) && RTObj && RTObj->IsValid())
+	if (bHasTransform)
 	{
-		FWidgetTransform RT = Widget->GetRenderTransform();
-		double V;
-		if ((*RTObj)->TryGetNumberField(TEXT("angle"), V)) RT.Angle = static_cast<float>(V);
-		if ((*RTObj)->TryGetNumberField(TEXT("translation_x"), V)) RT.Translation.X = V;
-		if ((*RTObj)->TryGetNumberField(TEXT("translation_y"), V)) RT.Translation.Y = V;
-		if ((*RTObj)->TryGetNumberField(TEXT("scale_x"), V)) RT.Scale.X = V;
-		if ((*RTObj)->TryGetNumberField(TEXT("scale_y"), V)) RT.Scale.Y = V;
-		if ((*RTObj)->TryGetNumberField(TEXT("shear_x"), V)) RT.Shear.X = V;
-		if ((*RTObj)->TryGetNumberField(TEXT("shear_y"), V)) RT.Shear.Y = V;
-		Widget->SetRenderTransform(RT);
+		Transform.Angle = static_cast<float>(Angle);
+		Widget->SetRenderTransform(Transform);
 		SetProperties.Add(TEXT("render_transform"));
 	}
 
-	// {"render_transform_pivot": {"x": 0.5, "y": 0.5}}, normalized to the widget's size.
-	const TSharedPtr<FJsonObject>* PivotObj = nullptr;
-	if (Properties->TryGetObjectField(TEXT("render_transform_pivot"), PivotObj) && PivotObj && PivotObj->IsValid())
+	if (bHasPivot)
 	{
-		FVector2D Pivot = Widget->GetRenderTransformPivot();
-		double V;
-		if ((*PivotObj)->TryGetNumberField(TEXT("x"), V)) Pivot.X = V;
-		if ((*PivotObj)->TryGetNumberField(TEXT("y"), V)) Pivot.Y = V;
 		Widget->SetRenderTransformPivot(Pivot);
 		SetProperties.Add(TEXT("render_transform_pivot"));
 	}
