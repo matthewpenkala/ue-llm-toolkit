@@ -1,7 +1,7 @@
 {
 	"FileVersion": 3,
-	"Version": 4,
-	"VersionName": "1.2.1",
+	"Version": 5,
+	"VersionName": "1.3.0",
 	"FriendlyName": "UE LLM Toolkit",
 	"Description": "Local REST API for Unreal Editor automation, including Blueprints, animation, assets, UMG, and gameplay diagnostics.",
 	"Category": "Editor",

@@ -30,6 +30,20 @@ Add to your `~/.claude/settings.json` or project `.claude/settings.json`:
 
 When Unreal Editor starts with the toolkit enabled, it serves HTTP on loopback port 3000 by default. If the editor was started with a different `-MCPPort`, use the corresponding port in `UNREAL_MCP_URL`. Call `unreal_status` to check the connected project and discovered tools.
 
+## Discovery mode
+
+The default `MCP_TOOL_MODE=full` lists the existing individually named MCP tools. Set `MCP_TOOL_MODE=discovery` to list a small catalog interface that works even when the editor starts after the MCP client.
+
+| MCP tool | Arguments and result |
+|---|---|
+| `unreal_tool_search` | `query`, optional `limit` (1–12) and `read_only`. Returns matching raw tool names, short descriptions, and behavior hints. |
+| `unreal_tool_schema` | `name`, such as `asset_audit`. Returns operation descriptions, parameter types, and the tool's hints. |
+| `unreal_tool_call` | `name` and optional `arguments` object. The structure of `data` is the same for synchronous and queued calls. Queued results include separate `task` metadata. |
+
+Set `MCP_ALLOWED_TOOLS=asset_search,asset_audit,blueprint_query` in the MCP client's environment to expose only those raw editor tool names. The filter applies to both listing and invocation. An empty value exposes no editor tools. Lifecycle queue endpoints are internal in discovery mode and whenever an allow list is set. The filter scopes this bridge connection. An allowed tool can perform any operation it supports, and direct access to the editor's local HTTP API has its own behavior.
+
+The [Codex setup guide](../../../../docs/codex-setup.md) includes working project and user configuration examples.
+
 ---
 
 ## Available Tools

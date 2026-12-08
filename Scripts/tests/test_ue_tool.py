@@ -58,7 +58,10 @@ printf '%s\n' "$*" >> "$UE_TEST_ACTIONS"
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 case.calls.append(("GET", self.path, None))
-                self.respond(case.status)
+                if self.path == "/mcp/tools":
+                    self.respond({"tools": [{"name": "asset_audit", "description": "Audit assets."}]})
+                else:
+                    self.respond(case.status)
 
             def do_POST(self):
                 self.rfile.read(int(self.headers["Content-Length"]))
@@ -150,6 +153,16 @@ printf '%s\n' "$*" >> "$UE_TEST_ACTIONS"
         closed = self.tool("close")
         self.assertEqual(closed.returncode, 0, closed.stderr)
         self.assertEqual(self.actions.read_text().strip(), "//PID 4321")
+
+    def test_help_treats_tool_names_as_data(self):
+        valid = self.tool("help", "asset_audit")
+        self.assertEqual(valid.returncode, 0, valid.stderr)
+        self.assertIn("Audit assets.", valid.stdout)
+
+        unknown = self.tool("help", "editor's hypothetical tool")
+        self.assertEqual(unknown.returncode, 1)
+        self.assertIn("not found", unknown.stderr)
+        self.assertNotIn("SyntaxError", unknown.stderr)
 
 
 if __name__ == "__main__":

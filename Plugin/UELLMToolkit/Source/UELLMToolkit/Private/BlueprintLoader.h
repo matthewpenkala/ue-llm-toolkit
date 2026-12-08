@@ -21,6 +21,10 @@ struct FBlueprintCompileMessage
 
 	/** Object path for navigation (if applicable) */
 	FString ObjectPath;
+
+	/** Node identifier and graph name, when supplied by the compiler token */
+	FGuid NodeGuid;
+	FString GraphName;
 };
 
 /**
@@ -103,11 +107,12 @@ public:
 
 	/**
 	 * Compile Blueprint with detailed output capture
-	 * Captures full compiler output including individual error/warning messages
+	 * Captures compiler output, including messages without an associated node.
 	 * @param Blueprint - Blueprint to compile
+	 * @param bSkipSave - Suppress compile save and the legacy structural-dirty step
 	 * @return Detailed compile result with messages
 	 */
-	static FBlueprintCompileResult CompileBlueprintWithResult(UBlueprint* Blueprint);
+	static FBlueprintCompileResult CompileBlueprintWithResult(UBlueprint* Blueprint, bool bSkipSave = false);
 
 	/**
 	 * Mark Blueprint as modified (dirty)

@@ -37,14 +37,15 @@ export async function fetchUnrealTools(baseUrl, timeoutMs) {
       throw new Error(`HTTP ${response.status}: ${response.statusText}`);
     }
     const data = await response.json();
-    return data.tools || [];
+    if (!Array.isArray(data?.tools)) throw new Error("Expected an editor tool catalog");
+    return data.tools;
   } catch (error) {
     if (error.name === "TimeoutError" || error.name === "AbortError") {
       log.error("Request timeout fetching tools", { url: `${baseUrl}/mcp/tools` });
     } else {
       log.error("Failed to fetch tools from Unreal", { error: error.message });
     }
-    return [];
+    return null;
   }
 }
 
@@ -105,20 +106,31 @@ export async function checkUnrealConnection(baseUrl, timeoutMs) {
  * @param {Array} unrealParams - array of parameter descriptors from Unreal
  */
 export function convertToMCPSchema(unrealParams) {
-  const properties = {};
+  const properties = Object.create(null);
   const required = [];
 
-  for (const param of unrealParams || []) {
+  for (const param of Array.isArray(unrealParams) ? unrealParams : []) {
+    if (typeof param?.name !== "string" || !param.name) continue;
+    const type = ["number", "integer", "boolean", "array", "object"].includes(param.type) ? param.type : "string";
     const prop = {
-      type: param.type === "number" ? "number" :
-            param.type === "boolean" ? "boolean" :
-            param.type === "array" ? "array" :
-            param.type === "object" ? "object" : "string",
+      type,
       description: param.description,
     };
 
     if (param.default !== undefined) {
-      prop.default = param.default;
+      let value = param.default;
+      if (type !== "string" && typeof value === "string") {
+        try {
+          value = JSON.parse(value);
+        } catch {
+          value = undefined;
+        }
+      }
+      const matchesType = type === "array" ? Array.isArray(value)
+        : type === "object" ? value !== null && typeof value === "object" && !Array.isArray(value)
+          : type === "integer" ? Number.isInteger(value)
+            : type === "number" ? Number.isFinite(value) : typeof value === type;
+      if (matchesType) prop.default = value;
     }
 
     properties[param.name] = prop;
@@ -259,6 +271,13 @@ export async function executeUnrealToolAsync(baseUrl, timeoutMs, toolName, args,
           throw new Error(`Invalid task result response (HTTP ${resultResponse.status})`);
         }
         log.debug("Task completed", { tool: toolName, taskId, status: taskStatus });
+        // Unreal's task_result wraps the actual tool payload in FMCPAsyncTask metadata.
+        const nativeTask = resultData.data;
+        if (nativeTask?.task_id === taskId && nativeTask.tool_name === toolName
+          && nativeTask.status === taskStatus && typeof nativeTask.success === "boolean") {
+          const { data, ...task } = nativeTask;
+          return { ...resultData, data, task };
+        }
         return resultData;
       } catch (error) {
         log.error("task_result fetch failed", { taskId, error: error.message });

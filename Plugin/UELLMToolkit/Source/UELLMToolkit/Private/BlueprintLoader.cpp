@@ -9,8 +9,8 @@
 #include "Kismet2/CompilerResultsLog.h"
 #include "AssetToolsModule.h"
 #include "Factories/BlueprintFactory.h"
-#include "Logging/MessageLog.h"
 #include "Misc/UObjectToken.h"
+#include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphNode.h"
 
 UBlueprint* FBlueprintLoader::LoadBlueprint(const FString& BlueprintPath, FString& OutError)
@@ -97,147 +97,139 @@ bool FBlueprintLoader::CompileBlueprint(UBlueprint* Blueprint, FString& OutError
 	return true;
 }
 
-FBlueprintCompileResult FBlueprintLoader::CompileBlueprintWithResult(UBlueprint* Blueprint)
+namespace
+{
+	FBlueprintCompileMessage ReadCompileMessage(const FTokenizedMessage& Line)
+	{
+		FBlueprintCompileMessage Message;
+		const EMessageSeverity::Type Severity = Line.GetSeverity();
+		Message.Severity = Severity <= EMessageSeverity::Error ? TEXT("Error")
+			: Severity <= EMessageSeverity::Warning ? TEXT("Warning") : TEXT("Info");
+		Message.Message = Line.ToText().ToString();
+
+		for (const TSharedRef<IMessageToken>& Token : Line.GetMessageTokens())
+		{
+			const UObject* Source = nullptr;
+			const UEdGraphNode* Node = nullptr;
+			if (Token->GetType() == EMessageToken::EdGraph)
+			{
+				const FEdGraphToken& GraphToken = static_cast<const FEdGraphToken&>(Token.Get());
+				Source = GraphToken.GetGraphObject();
+				if (const UEdGraphPin* Pin = GraphToken.GetPin())
+				{
+					Node = Pin->GetOwningNodeUnchecked();
+				}
+			}
+			else if (Token->GetType() == EMessageToken::Object)
+			{
+				Source = static_cast<const FUObjectToken&>(Token.Get()).GetObject().Get();
+			}
+
+			if (!Node)
+			{
+				Node = Cast<UEdGraphNode>(Source);
+			}
+			if (Node)
+			{
+				Message.NodeName = Node->GetNodeTitle(ENodeTitleType::ListView).ToString();
+				Message.NodeGuid = Node->NodeGuid;
+				Message.ObjectPath = Node->GetPathName();
+				if (const UEdGraph* Graph = Node->GetGraph())
+				{
+					Message.GraphName = Graph->GetName();
+				}
+				break;
+			}
+			if (Source && Message.ObjectPath.IsEmpty())
+			{
+				Message.ObjectPath = Source->GetPathName();
+				if (const UEdGraph* Graph = Cast<UEdGraph>(Source))
+				{
+					Message.GraphName = Graph->GetName();
+				}
+			}
+		}
+		return Message;
+	}
+}
+
+FBlueprintCompileResult FBlueprintLoader::CompileBlueprintWithResult(UBlueprint* Blueprint, bool bSkipSave)
 {
 	FBlueprintCompileResult Result;
-
 	if (!Blueprint)
 	{
 		Result.StatusString = TEXT("Error");
 		Result.VerboseOutput = TEXT("Blueprint is null");
-		FBlueprintCompileMessage Msg;
-		Msg.Severity = TEXT("Error");
-		Msg.Message = TEXT("Blueprint is null");
-		Result.Messages.Add(Msg);
+		FBlueprintCompileMessage& Message = Result.Messages.AddDefaulted_GetRef();
+		Message.Severity = TEXT("Error");
+		Message.Message = Result.VerboseOutput;
 		Result.ErrorCount = 1;
 		return Result;
 	}
 
-	// Clear the message log before compile to capture fresh messages
-	const FName BlueprintLogName = TEXT("BlueprintLog");
-	FMessageLog BlueprintLog(BlueprintLogName);
+	// Existing mutating tools rely on the structural modification notification.
+	if (!bSkipSave)
+	{
+		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+	}
 
-	// Mark as modified before compilation
-	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+	FCompilerResultsLog CompilerLog;
+	CompilerLog.bSilentMode = bSkipSave;
+	CompilerLog.SetSourcePath(Blueprint->GetPathName());
+	FKismetEditorUtilities::CompileBlueprint(Blueprint,
+		bSkipSave ? EBlueprintCompileOptions::SkipSave : EBlueprintCompileOptions::None, &CompilerLog);
 
-	// Compile the Blueprint
-	FKismetEditorUtilities::CompileBlueprint(Blueprint);
-
-	// Build verbose output from compiler status
-	TStringBuilder<1024> VerboseBuilder;
-	VerboseBuilder.Appendf(TEXT("Compiling Blueprint: %s\n"), *Blueprint->GetName());
-
-	// Determine status
+	Result.ErrorCount = CompilerLog.NumErrors;
+	Result.WarningCount = CompilerLog.NumWarnings;
 	switch (Blueprint->Status)
 	{
 	case BS_Error:
 		Result.StatusString = TEXT("Error");
-		Result.bSuccess = false;
-		VerboseBuilder.Append(TEXT("Status: FAILED (Errors)\n"));
 		break;
 	case BS_UpToDate:
 		Result.StatusString = TEXT("UpToDate");
-		Result.bSuccess = true;
-		VerboseBuilder.Append(TEXT("Status: SUCCESS (Up to Date)\n"));
+		Result.bSuccess = Result.ErrorCount == 0;
 		break;
 	case BS_UpToDateWithWarnings:
 		Result.StatusString = TEXT("UpToDateWithWarnings");
-		Result.bSuccess = true;
-		VerboseBuilder.Append(TEXT("Status: SUCCESS (With Warnings)\n"));
+		Result.bSuccess = Result.ErrorCount == 0;
 		break;
 	case BS_Dirty:
 		Result.StatusString = TEXT("Dirty");
-		Result.bSuccess = false;
-		VerboseBuilder.Append(TEXT("Status: FAILED (Still Dirty)\n"));
 		break;
 	default:
 		Result.StatusString = TEXT("Unknown");
-		Result.bSuccess = (Blueprint->Status != BS_Error);
-		VerboseBuilder.Append(TEXT("Status: Unknown\n"));
 		break;
 	}
-
-	// Extract error messages from the Blueprint's graphs
-	// UE stores compile errors on the nodes themselves
-	VerboseBuilder.Append(TEXT("\n--- Compiler Messages ---\n"));
-
-	auto ProcessGraph = [&](UEdGraph* Graph)
+	Result.Messages.Reserve(CompilerLog.Messages.Num());
+	for (const TSharedRef<FTokenizedMessage>& Line : CompilerLog.Messages)
 	{
-		if (!Graph) return;
-
-		for (UEdGraphNode* Node : Graph->Nodes)
-		{
-			if (!Node) continue;
-
-			// Check for errors on this node
-			if (Node->bHasCompilerMessage)
-			{
-				FBlueprintCompileMessage Msg;
-				Msg.NodeName = Node->GetNodeTitle(ENodeTitleType::ListView).ToString();
-				Msg.ObjectPath = Node->GetPathName();
-
-				if (Node->ErrorType == EMessageSeverity::Error)
-				{
-					Msg.Severity = TEXT("Error");
-					Result.ErrorCount++;
-				}
-				else if (Node->ErrorType == EMessageSeverity::Warning)
-				{
-					Msg.Severity = TEXT("Warning");
-					Result.WarningCount++;
-				}
-				else
-				{
-					Msg.Severity = TEXT("Info");
-				}
-
-				Msg.Message = Node->ErrorMsg;
-				Result.Messages.Add(Msg);
-
-				VerboseBuilder.Appendf(TEXT("[%s] Node '%s': %s\n"),
-					*Msg.Severity, *Msg.NodeName, *Msg.Message);
-			}
-		}
-	};
-
-	// Process all graphs for errors
-	for (UEdGraph* Graph : Blueprint->UbergraphPages)
-	{
-		ProcessGraph(Graph);
+		Result.Messages.Add(ReadCompileMessage(*Line));
 	}
-	for (UEdGraph* Graph : Blueprint->FunctionGraphs)
+	if (Blueprint->Status == BS_Error && Result.ErrorCount == 0)
 	{
-		ProcessGraph(Graph);
-	}
-	for (UEdGraph* Graph : Blueprint->MacroGraphs)
-	{
-		ProcessGraph(Graph);
-	}
-
-	// If no messages but status is error, add a generic message
-	if (Blueprint->Status == BS_Error && Result.Messages.Num() == 0)
-	{
-		FBlueprintCompileMessage Msg;
-		Msg.Severity = TEXT("Error");
-		Msg.Message = TEXT("Blueprint compilation failed (no specific error captured)");
-		Result.Messages.Add(Msg);
+		FBlueprintCompileMessage& Message = Result.Messages.AddDefaulted_GetRef();
+		Message.Severity = TEXT("Error");
+		Message.Message = TEXT("Blueprint compilation failed without a compiler diagnostic");
 		Result.ErrorCount = 1;
-		VerboseBuilder.Append(TEXT("[Error] Blueprint compilation failed (no specific error captured)\n"));
 	}
 
-	// Summary
-	VerboseBuilder.Appendf(TEXT("\n--- Summary ---\n"));
-	VerboseBuilder.Appendf(TEXT("Errors: %d\n"), Result.ErrorCount);
-	VerboseBuilder.Appendf(TEXT("Warnings: %d\n"), Result.WarningCount);
-	VerboseBuilder.Appendf(TEXT("Result: %s\n"), Result.bSuccess ? TEXT("Success") : TEXT("Failed"));
-
+	TStringBuilder<1024> VerboseBuilder;
+	VerboseBuilder.Appendf(TEXT("Compiling Blueprint: %s\nStatus: %s\n\n--- Compiler Messages ---\n"),
+		*Blueprint->GetName(), *Result.StatusString);
+	for (const FBlueprintCompileMessage& Message : Result.Messages)
+	{
+		VerboseBuilder.Appendf(TEXT("[%s] %s\n"), *Message.Severity, *Message.Message);
+	}
+	VerboseBuilder.Appendf(TEXT("\n--- Summary ---\nErrors: %d\nWarnings: %d\nResult: %s\n"),
+		Result.ErrorCount, Result.WarningCount, Result.bSuccess ? TEXT("Success") : TEXT("Failed"));
 	Result.VerboseOutput = VerboseBuilder.ToString();
 
 	UE_LOG(LogUnrealClaude, Log, TEXT("Blueprint '%s' compiled: %s (Errors: %d, Warnings: %d)"),
 		*Blueprint->GetName(), *Result.StatusString, Result.ErrorCount, Result.WarningCount);
-
 	return Result;
 }
+
 
 void FBlueprintLoader::MarkBlueprintDirty(UBlueprint* Blueprint)
 {

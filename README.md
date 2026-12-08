@@ -2,7 +2,7 @@
 
 **Give your AI the ability to actually *see inside* your Unreal project.**
 
-A C++ Unreal Editor plugin with **45 tools** for inspecting and editing Blueprints, assets, animation, widgets, and levels. Call the local HTTP API from a terminal or connect an MCP client through the included Node.js bridge. Use [the integration notes](docs/integration.md) to see what this fork incorporates and which engine versions were verified.
+A C++ Unreal Editor plugin with **47 tools on UE 5.7** for inspecting and editing Blueprints, assets, animation, widgets, and levels. Call the local HTTP API from a terminal or connect an MCP client through the included Node.js bridge. See [fork integration](docs/integration.md) and [research and verification](docs/engineering-research.md) for the sources and tests behind the release.
 
 This is **not** a "prompt-to-game" tool. It won't generate a forest or build you a castle from a sentence. This is a **debugging, analysis, and productivity tool** for developers who are already building something in Unreal and want an AI that can actually help — one that can read their Blueprint graphs, trace their animation state machines, inspect their montage notifies, and understand what their project is doing well enough to be useful.
 
@@ -14,7 +14,7 @@ This is **not** a "prompt-to-game" tool. It won't generate a forest or build you
 
 | Domain | Read | Write |
 |--------|------|-------|
-| **Blueprints** | Inspect event and collapsed graphs, trace execution, query pins, inspect components and recursive instanced defaults | Create Blueprints, wire pins, edit nested defaults, add typed custom events and component delegate bindings, compile, auto-layout |
+| **Blueprints** | Inspect event and collapsed graphs, trace execution, query pins, inspect components and recursive instanced defaults | Create Blueprints, wire pins, edit nested defaults, add typed custom events and component delegate bindings, compile a batch with source-linked diagnostics and saving disabled, auto-layout |
 | **Anim Blueprints** | State machine diagrams (ASCII + JSON), transition rules, condition nodes, linked anim layer interfaces and graphs | Create state machines, add states/transitions, wire transition logic, assign animations, configure blend nodes, manage animation layer interfaces |
 | **Montages** | Full structure — sections, segments, notifies, blend curves, float curve keys | Create montages, add/remove sections, segments, notifies; set blend in/out; add/edit curves |
 | **Blend Spaces** | Axes, samples, interpolation, geometry | Create 1D/2D, add/move/remove samples, configure axes |
@@ -23,7 +23,7 @@ This is **not** a "prompt-to-game" tool. It won't generate a forest or build you
 | **Control Rigs** | Full RigVM graph — nodes, pins, links, hierarchy | Add/remove nodes, link/unlink pins, set defaults, recompile |
 | **IK Retargeters** | Skeleton hierarchies, bind poses, bone comparison | Create rigs/retargeters, add chains, auto-map, batch retarget, diagnose health |
 | **Level & Actors** | List actors by class, search by name, detailed dumps (transform, components, collision) | Spawn, move, rotate, scale, delete, set any property |
-| **Assets** | Metadata, content hashes, dependency trees, reverse references | Import/export FBX, save, duplicate, rename, delete, migrate |
+| **Assets** | Metadata, content hashes, reverse references, and a paged audit of saved redirectors and typed package dependencies | Import/export FBX, save, duplicate, rename, delete, migrate |
 | **Enhanced Input** | Query actions and mapping contexts | Create actions/contexts, add bindings, triggers, modifiers |
 | **UMG Widgets** | Inspect widget trees, layout slots, render transforms, and pivots | Add native or project widget classes, expose widgets to graphs, edit render transforms and pivots |
 | **Characters** | List, inspect mesh/animation/components, query movement params | Set movement params, manage data assets and stats tables |
@@ -264,6 +264,8 @@ node index.js
 
 Set `UNREAL_MCP_URL=http://127.0.0.1:3001` in the client's MCP configuration when using a custom port. See [the bridge setup](Plugin/UELLMToolkit/Resources/mcp-bridge/README.md) for configuration.
 
+Set `MCP_TOOL_MODE=discovery` to list a small set of tools for search, schema lookup, and invocation. An optional `MCP_ALLOWED_TOOLS` list restricts which editor tools this bridge will forward. See the [Codex setup guide](docs/codex-setup.md) for a project-scoped configuration and instructions for using the toolkit alongside Epic's Unreal MCP.
+
 ### Build Script — `build.sh`
 
 Smart build dispatcher that auto-detects your editor/VS state and picks the right strategy. No hardcoded paths — it finds your `.uproject`, `.sln`, Visual Studio, and UBT automatically.
@@ -296,10 +298,10 @@ Use `bash Scripts/ue-tool.sh help <tool_name>` for full parameter docs. Quick in
 
 | Domain | Tools |
 |--------|-------|
-| Blueprints | `blueprint_query`, `blueprint_modify` |
+| Blueprints | `blueprint_query`, `blueprint_modify`, `blueprint_diagnostics` |
 | Animation | `anim_blueprint_modify`, `montage_modify`, `blend_space`, `anim_edit`, `control_rig`, `retarget` |
 | Level & Actors | `level_query`, `get_level_actors`, `open_level`, `spawn_actor`, `move_actor`, `delete_actors`, `set_property` |
-| Assets | `asset`, `asset_search`, `asset_import`, `asset_dependencies`, `asset_referencers` |
+| Assets | `asset`, `asset_search`, `asset_import`, `asset_dependencies`, `asset_referencers`, `asset_audit` |
 | Materials | `material` |
 | Characters | `character`, `character_data` |
 | Input | `enhanced_input` |
@@ -348,7 +350,7 @@ If you need something that isn't covered, see [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ### Version Support
 
-The source retains UE 5.6 compatibility guards and incorporates contributions for UE 5.8, the UE 5.9 preview, and macOS. Those targets and Linux need their own build and runtime validation. See [the validation matrix](docs/integration.md#validation).
+The source retains UE 5.6 compatibility guards and incorporates contributions for UE 5.8, the UE 5.9 preview, and macOS. Those targets and Linux need their own native build and editor runtime validation. See [the verification results](docs/engineering-research.md#verification).
 
 ## License
 

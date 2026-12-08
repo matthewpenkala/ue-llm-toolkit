@@ -24,6 +24,19 @@ function json(response, data, status = 200) {
   response.end(JSON.stringify(data));
 }
 
+async function connectBridge(t, unrealMcpUrl, options = {}) {
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [fileURLToPath(new URL("../index.js", import.meta.url))],
+    env: { UNREAL_MCP_URL: unrealMcpUrl, MCP_POLL_INTERVAL_MS: "1", ...options },
+    stderr: "pipe",
+  });
+  const client = new Client({ name: "bridge-test", version: "1.0.0" });
+  t.after(() => client.close());
+  await client.connect(transport);
+  return client;
+}
+
 test("stdio bridge lists and calls a tool through the editor queue", { timeout: 8000 }, async (t) => {
   const requests = [];
   const unrealMcpUrl = await serve(t, async (request, response) => {
@@ -41,31 +54,142 @@ test("stdio bridge lists and calls a tool through the editor queue", { timeout: 
       case "/mcp/tool/task_status":
         return json(response, { success: true, data: { status: "completed" } });
       case "/mcp/tool/task_result":
-        return json(response, { success: true, message: "Assets found", data: { assets: ["/Game/Fixture"] } });
+        return json(response, {
+          success: true,
+          message: "Assets found",
+          data: {
+            task_id: "test-task", tool_name: "asset_search", status: "completed",
+            success: true, message: "Assets found", data: { assets: ["/Game/Fixture"] },
+          },
+        });
       default:
         return json(response, { success: false }, 404);
     }
   });
 
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [fileURLToPath(new URL("../index.js", import.meta.url))],
-    env: { UNREAL_MCP_URL: unrealMcpUrl, MCP_ASYNC_ENABLED: "true", MCP_POLL_INTERVAL_MS: "1" },
-    stderr: "pipe",
-  });
-  const client = new Client({ name: "bridge-test", version: "1.0.0" });
-  t.after(() => client.close());
-  await client.connect(transport);
+  const client = await connectBridge(t, unrealMcpUrl);
   const tools = await client.listTools();
   assert.ok(tools.tools.some((tool) => tool.name === "unreal_asset_search"));
   const result = await client.callTool({ name: "unreal_asset_search", arguments: { name: "Fixture" } });
   assert.equal(result.isError, false);
   assert.match(result.content[0].text, /\/Game\/Fixture/);
+  assert.deepEqual(result.structuredContent.data, { assets: ["/Game/Fixture"] });
+  assert.equal(result.structuredContent.task.task_id, "test-task");
+  assert.equal(JSON.parse(result.content[0].text.split("\n\n")[1]).task_id, "test-task");
   assert.deepEqual(requests.map(({ path }) => path), [
     "/mcp/status", "/mcp/tools", "/mcp/tool/task_submit", "/mcp/tool/task_status", "/mcp/tool/task_result",
   ]);
   assert.deepEqual(requests[2].args.params, { name: "Fixture" });
   assert.equal(requests[3].args.task_id, "test-task");
+});
+
+const fixtureCatalog = [
+  {
+    name: "asset_audit",
+    description: "Audit asset dependencies and redirectors.\nInspect typed package edges.",
+    parameters: [
+      { name: "folder", type: "string", required: true },
+      { name: "limit", type: "integer", default: "20" },
+      { name: "recursive", type: "boolean", default: "true" },
+      { name: "unusable_default", type: "number", default: "invalid" },
+    ],
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "widget_editor",
+    description: "Inspect and edit UMG widget layout, render transform, and properties.",
+    annotations: { readOnlyHint: false },
+  },
+  {
+    name: "task_submit",
+    description: "Queue a tool for execution",
+  },
+];
+
+async function catalogFixture(t) {
+  const calls = [];
+  const url = await serve(t, async (request, response) => {
+    const body = [];
+    for await (const chunk of request) body.push(chunk);
+    calls.push({ url: request.url, args: body.length ? JSON.parse(Buffer.concat(body)) : undefined });
+    if (request.url === "/mcp/tools") return json(response, { tools: fixtureCatalog });
+    if (request.url === "/mcp/status") return json(response, { projectName: "Fixture", projectDirectory: "/tmp/Fixture", processId: 4321, engineVersion: "5.7.4" });
+    if (request.url === "/mcp/tool/asset_audit") {
+      return json(response, { success: true, message: "Audit complete", data: { redirectors: [] } });
+    }
+    return json(response, { success: false, message: "unexpected endpoint" }, 404);
+  });
+  return { url, calls };
+}
+
+test("discovery loads a small offline surface and routes searches, schemas, and calls", { timeout: 8000 }, async (t) => {
+  const { url, calls } = await catalogFixture(t);
+  const client = await connectBridge(t, url, { MCP_TOOL_MODE: "discovery", MCP_ASYNC_ENABLED: "false" });
+  const listing = await client.listTools();
+  assert.deepEqual(listing.tools.map((tool) => tool.name), [
+    "unreal_status", "unreal_tool_search", "unreal_tool_schema", "unreal_tool_call", "unreal_get_ue_context",
+  ]);
+  assert.deepEqual(calls, []);
+
+  const access = (name, args) => client.callTool({ name: `unreal_tool_${name}`, arguments: args });
+  const widget = await access("search", { query: "UMG render transform", limit: 1 });
+  assert.equal(widget.structuredContent.matches[0].name, "widget_editor");
+  const readOnly = await access("search", { query: "UMG render transform", read_only: true });
+  assert.deepEqual(readOnly.structuredContent.matches, []);
+  const match = await access("search", { query: "unreal_asset_audit" });
+  assert.equal(match.structuredContent.matches[0].name, "asset_audit");
+  assert.equal((await access("search", { query: "audit", limit: 13 })).isError, true);
+
+  const schema = (await access("schema", { name: "asset_audit" })).structuredContent.tool.inputSchema;
+  assert.deepEqual(schema.required, ["folder"]);
+  assert.equal(schema.properties.limit.default, 20);
+  assert.equal(schema.properties.recursive.default, true);
+  assert.equal(Object.hasOwn(schema.properties.unusable_default, "default"), false);
+  assert.equal((await access("schema", { name: "task_submit" })).isError, true);
+  assert.equal((await access("call", { name: "asset_audit", arguments: [] })).isError, true);
+  await assert.rejects(client.callTool({ name: "unreal_asset_audit" }), { code: -32602 });
+  assert.equal((await access("call", { name: "unlisted_tool" })).isError, true);
+  assert.ok(calls.every(({ url: path }) => path === "/mcp/tools"));
+
+  const result = await access("call", { name: "asset_audit", arguments: { folder: "/Game" } });
+  assert.deepEqual(result.structuredContent.data, { redirectors: [] });
+  assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
+  assert.deepEqual(calls.at(-1), { url: "/mcp/tool/asset_audit", args: { folder: "/Game" } });
+});
+
+test("a configured allowlist filters both direct and discovery calls", { timeout: 8000 }, async (t) => {
+  const { url, calls } = await catalogFixture(t);
+  const config = { MCP_ALLOWED_TOOLS: "asset_audit", MCP_ASYNC_ENABLED: "false" };
+  const full = await connectBridge(t, url, config);
+  const fullTools = (await full.listTools()).tools.map((tool) => tool.name);
+  assert.ok(fullTools.includes("unreal_asset_audit"));
+  assert.ok(!fullTools.includes("unreal_widget_editor"));
+  assert.ok(!fullTools.includes("unreal_task_submit"));
+  await assert.rejects(full.callTool({ name: "unreal_widget_editor" }), { code: -32602 });
+  await assert.rejects(full.callTool({ name: "unreal_task_submit" }), { code: -32602 });
+  assert.equal((await full.callTool({ name: "unreal_asset_audit", arguments: { folder: "/Game" } })).isError, false);
+  const status = await full.callTool({ name: "unreal_status" });
+  assert.equal(status.structuredContent.project_directory, "/tmp/Fixture");
+  assert.equal(status.structuredContent.process_id, 4321);
+
+  const discovery = await connectBridge(t, url, { ...config, MCP_TOOL_MODE: "discovery" });
+  const denied = await discovery.callTool({ name: "unreal_tool_call", arguments: { name: "widget_editor" } });
+  assert.equal(denied.isError, true);
+  const result = await discovery.callTool({ name: "unreal_tool_search", arguments: { query: "widget editor" } });
+  assert.deepEqual(result.structuredContent.matches, []);
+  assert.deepEqual(calls.filter(({ url: path }) => path.startsWith("/mcp/tool/")).map(({ url: path }) => path), ["/mcp/tool/asset_audit"]);
+});
+
+test("an unavailable editor catalog is distinct from a successful empty search", { timeout: 8000 }, async (t) => {
+  const url = await serve(t, (request, response) => json(response, request.url === "/mcp/status" ? { projectName: "Fixture" } : {}));
+  const client = await connectBridge(t, url, { MCP_TOOL_MODE: "discovery" });
+  const search = await client.callTool({ name: "unreal_tool_search", arguments: { query: "asset" } });
+  assert.equal(search.isError, true);
+  assert.match(search.content[0].text, /catalog/);
+  const status = await client.callTool({ name: "unreal_status" });
+  assert.equal(status.isError, true);
+  assert.equal(status.structuredContent.connected, true);
+  assert.equal(status.structuredContent.total_tools, null);
 });
 
 test("an incomplete submission response times out without replaying the mutation", { timeout: 4000 }, async (t) => {

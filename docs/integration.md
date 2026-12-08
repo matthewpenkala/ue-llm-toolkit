@@ -2,6 +2,8 @@
 
 UE LLM Toolkit 1.2 combines the six forks shown in the original comparison with the MIT-licensed upstream. The integration preserves original Git history and source attribution where changes can be applied cleanly. Overlapping patches share one implementation.
 
+See [research and verification](engineering-research.md) for the external work and checks that informed 1.3.
+
 ## What each source contributed
 
 | Source | Integrated changes |

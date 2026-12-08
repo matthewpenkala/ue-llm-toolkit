@@ -258,7 +258,7 @@ cmd_help() {
     curl -s --max-time 10 "$TOOLS_ENDPOINT" | "$py" -c "
 import json, sys
 
-tool_name = '$tool_name'
+tool_name = sys.argv[1]
 data = json.load(sys.stdin)
 tools = data if isinstance(data, list) else data.get('tools', [])
 
@@ -334,7 +334,7 @@ if opt_params:
         if default is not None:
             pdesc += f' [default: {default}]'
         print(f'  {pname} ({ptype}) — {pdesc}')
-"
+" "$tool_name"
 }
 
 cmd_call() {

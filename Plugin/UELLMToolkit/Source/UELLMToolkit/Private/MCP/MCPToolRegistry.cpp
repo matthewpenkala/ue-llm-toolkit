@@ -18,10 +18,12 @@
 #include "Tools/MCPTool_GetScriptHistory.h"
 #include "Tools/MCPTool_CaptureViewport.h"
 #include "Tools/MCPTool_BlueprintQuery.h"
+#include "Tools/MCPTool_BlueprintDiagnostics.h"
 #include "Tools/MCPTool_BlueprintModify.h"
 #include "Tools/MCPTool_AnimBlueprintModify.h"
 #include "Tools/MCPTool_MontageModify.h"
 #include "Tools/MCPTool_AssetSearch.h"
+#include "Tools/MCPTool_AssetAudit.h"
 #include "Tools/MCPTool_AssetDependencies.h"
 #include "Tools/MCPTool_AssetReferencers.h"
 #include "Tools/MCPTool_EnhancedInput.h"
@@ -106,12 +108,14 @@ void FMCPToolRegistry::RegisterBuiltinTools()
 
 	// Blueprint tools
 	RegisterTool(MakeShared<FMCPTool_BlueprintQuery>());
+	RegisterTool(MakeShared<FMCPTool_BlueprintDiagnostics>());
 	RegisterTool(MakeShared<FMCPTool_BlueprintModify>());
 	RegisterTool(MakeShared<FMCPTool_AnimBlueprintModify>());
 	RegisterTool(MakeShared<FMCPTool_MontageModify>());
 
 	// Asset tools
 	RegisterTool(MakeShared<FMCPTool_AssetSearch>());
+	RegisterTool(MakeShared<FMCPTool_AssetAudit>());
 	RegisterTool(MakeShared<FMCPTool_AssetDependencies>());
 	RegisterTool(MakeShared<FMCPTool_AssetReferencers>());
 
