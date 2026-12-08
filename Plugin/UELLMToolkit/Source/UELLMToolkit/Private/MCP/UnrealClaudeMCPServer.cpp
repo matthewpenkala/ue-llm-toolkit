@@ -227,6 +227,14 @@ bool FUnrealClaudeMCPServer::HandleExecuteTool(const FHttpServerRequest& Request
 		return true;
 	}
 
+	// Lifecycle clients can bind a mutating request to the editor they verified.
+	if (const TArray<FString>* ExpectedPid = Request.Headers.Find(TEXT("x-ue-editor-pid"));
+		ExpectedPid && (ExpectedPid->Num() != 1 || (*ExpectedPid)[0] != LexToString(FPlatformProcess::GetCurrentProcessId())))
+	{
+		OnComplete(CreateErrorResponse(TEXT("The requested editor process has changed"), EHttpServerResponseCodes::Conflict));
+		return true;
+	}
+
 	// Extract tool name from path: /mcp/tool/{name}
 	FString RelativePath = Request.RelativePath.GetPath();
 

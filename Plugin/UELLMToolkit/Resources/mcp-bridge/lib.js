@@ -162,8 +162,20 @@ export async function executeUnrealToolAsync(baseUrl, timeoutMs, toolName, args,
     pollIntervalMs = 2000,
     asyncTimeoutMs = 300000,
   } = options;
+  const deadline = performance.now() + asyncTimeoutMs;
+  const remainingMs = () => Math.max(0, Math.floor(deadline - performance.now()));
+  const executeLegacy = () => {
+    const remaining = remainingMs();
+    return remaining > 0
+      ? executeUnrealTool(baseUrl, Math.min(timeoutMs, remaining), toolName, args)
+      : { success: false, message: "Task deadline expired before synchronous execution" };
+  };
 
   // Step 1: Submit task
+  const submitBudget = remainingMs();
+  if (submitBudget <= 0) {
+    return { success: false, message: "Task deadline expired before submission" };
+  }
   let taskId;
   try {
     const submitResponse = await fetchWithTimeout(`${baseUrl}/mcp/tool/task_submit`, {
@@ -174,36 +186,38 @@ export async function executeUnrealToolAsync(baseUrl, timeoutMs, toolName, args,
         params: args || {},
         timeout_ms: asyncTimeoutMs,
       }),
-    }, timeoutMs);
+    }, Math.min(timeoutMs, submitBudget));
 
     if (submitResponse.status === 404) {
       await submitResponse.body?.cancel();
-      return executeUnrealTool(baseUrl, timeoutMs, toolName, args);
+      return executeLegacy();
     }
     const submitData = await submitResponse.json();
-    if (submitResponse.status === 400 && submitData.message === "Tool 'task_submit' not found") {
-      return executeUnrealTool(baseUrl, timeoutMs, toolName, args);
+    if (submitResponse.status === 400 && submitData?.message === "Tool 'task_submit' not found") {
+      return executeLegacy();
     }
-    if (!submitResponse.ok || !submitData.success || !submitData.data?.task_id) {
-      return { success: false, message: submitData.message || `Task submission failed (HTTP ${submitResponse.status})` };
+    if (!submitResponse.ok || submitData?.success === false) {
+      return { success: false, message: submitData?.message || submitData?.error || `Task submission failed (HTTP ${submitResponse.status})` };
     }
-    taskId = submitData.data.task_id;
+    taskId = submitData?.data?.task_id;
+    if (submitData?.success !== true || typeof taskId !== "string" || !taskId) {
+      return { success: false, message: "Task submission outcome is unknown: missing task identifier" };
+    }
     log.debug("Task submitted", { tool: toolName, taskId });
   } catch (error) {
     return { success: false, message: `Task submission outcome is unknown: ${error.message}` };
   }
 
   // Step 2: Poll for completion
-  const deadline = Date.now() + asyncTimeoutMs;
-  let pollCount = 0;
+  let lastProgress = -1;
 
-  while (Date.now() < deadline) {
-    await sleep(Math.min(pollIntervalMs, deadline - Date.now()));
-    const remaining = deadline - Date.now();
+  while (remainingMs() > 0) {
+    await sleep(Math.min(pollIntervalMs, remainingMs()));
+    const remaining = remainingMs();
     if (remaining <= 0) break;
-    pollCount++;
 
     let statusData;
+    let taskStatus;
     try {
       const statusResponse = await fetchWithTimeout(`${baseUrl}/mcp/tool/task_status`, {
         method: "POST",
@@ -211,31 +225,39 @@ export async function executeUnrealToolAsync(baseUrl, timeoutMs, toolName, args,
         body: JSON.stringify({ task_id: taskId }),
       }, Math.min(timeoutMs, remaining));
       statusData = await statusResponse.json();
+      if (statusResponse.status === 400 && statusData?.success === false) {
+        return { success: false, message: `Could not track task ${taskId}: ${statusData.message || statusData.error || "invalid task status"}` };
+      }
+      taskStatus = statusData?.data?.status ?? statusData?.status;
+      if (!statusResponse.ok || typeof taskStatus !== "string") {
+        throw new Error(`Invalid task status response (HTTP ${statusResponse.status})`);
+      }
     } catch (error) {
       log.error("task_status poll failed", { taskId, error: error.message });
       continue;
     }
 
-    const taskStatus = statusData.data?.status || statusData.status;
-    const progress = statusData.data?.progress ?? pollCount;
-    const total = statusData.data?.total ?? 0;
-    const progressMessage = statusData.data?.progress_message || `Polling... (${pollCount})`;
-
-    // Send progress notification
-    if (onProgress) {
-      onProgress({ progress, total, message: progressMessage });
+    const progress = statusData.data?.progress;
+    if (onProgress && Number.isFinite(progress) && progress >= 0 && progress > lastProgress) {
+      lastProgress = progress;
+      onProgress({ progress, total: statusData.data?.total ?? 100, message: statusData.data?.progress_message });
     }
 
     // Check for terminal states
-    if (taskStatus === "completed" || taskStatus === "failed" || taskStatus === "cancelled") {
+    if (["completed", "failed", "cancelled", "timed_out"].includes(taskStatus)) {
       // Step 3: Retrieve result
+      const resultBudget = remainingMs();
+      if (resultBudget <= 0) break;
       try {
         const resultResponse = await fetchWithTimeout(`${baseUrl}/mcp/tool/task_result`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ task_id: taskId }),
-        }, timeoutMs);
+        }, Math.min(timeoutMs, resultBudget));
         const resultData = await resultResponse.json();
+        if (typeof resultData?.success !== "boolean") {
+          throw new Error(`Invalid task result response (HTTP ${resultResponse.status})`);
+        }
         log.debug("Task completed", { tool: toolName, taskId, status: taskStatus });
         return resultData;
       } catch (error) {

@@ -147,6 +147,18 @@ UEdGraphNode* FBlueprintGraphEditor::CreateNode(
 		return nullptr;
 	}
 
+	const bool bRequiresEventGraph = NodeType.Equals(TEXT("CustomEvent"), ESearchCase::IgnoreCase) ||
+		NodeType.Equals(TEXT("ComponentBoundEvent"), ESearchCase::IgnoreCase);
+	if (bRequiresEventGraph)
+	{
+		const UEdGraphSchema* Schema = Graph->GetSchema();
+		if (!Schema || Schema->GetGraphType(Graph) != GT_Ubergraph)
+		{
+			OutError = FString::Printf(TEXT("%s nodes require an event graph"), *NodeType);
+			return nullptr;
+		}
+	}
+
 	UBlueprint* Blueprint = FBlueprintEditorUtils::FindBlueprintForGraph(Graph);
 	if (!Blueprint)
 	{
@@ -1375,7 +1387,8 @@ UEdGraphNode* FBlueprintGraphEditor::CreateCustomEventNode(
 			}
 
 			const FName PinName(*InputName);
-			if (PinName.IsNone() || PinName == UEdGraphSchema_K2::PN_Then || InputNames.Contains(PinName))
+			if (PinName.IsNone() || PinName == UEdGraphSchema_K2::PN_Then ||
+				PinName == UK2Node_Event::DelegateOutputName || InputNames.Contains(PinName))
 			{
 				OutError = FString::Printf(TEXT("CustomEvent input '%s' uses a reserved or duplicate name"), *InputName);
 				return nullptr;

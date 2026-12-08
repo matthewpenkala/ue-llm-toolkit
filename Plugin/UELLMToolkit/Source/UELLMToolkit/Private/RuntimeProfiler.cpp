@@ -13,7 +13,7 @@
 #include "SceneView.h"
 #include "Editor.h"
 #include "HAL/FileManager.h"
-#include "HAL/PlatformProcess.h"
+#include "HAL/PlatformMemory.h"
 #include "Misc/Guid.h"
 #include "Misc/App.h"
 #include "Misc/FileHelper.h"
@@ -294,11 +294,7 @@ FProfileSample FRuntimeProfiler::CaptureSample(UWorld* PIEWorld) const
         Sample.TexturePoolUsedMB = static_cast<float>(TextureStats.StreamingMemorySize) / BytesPerMiB;
     }
 
-    SIZE_T ProcessMemory = 0;
-    if (FPlatformProcess::GetApplicationMemoryUsage(FPlatformProcess::GetCurrentProcessId(), &ProcessMemory))
-    {
-        Sample.MemoryUsedMB = static_cast<float>(ProcessMemory) / BytesPerMiB;
-    }
+    Sample.MemoryUsedMB = static_cast<float>(FPlatformMemory::GetStats().UsedPhysical) / BytesPerMiB;
 
     // Player and camera position
     APlayerController* PC = PIEWorld ? PIEWorld->GetFirstPlayerController() : nullptr;

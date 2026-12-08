@@ -94,3 +94,79 @@ test("a legacy editor without task_submit retains synchronous compatibility", { 
   const result = await executeUnrealToolAsync(unrealMcpUrl, 1000, "asset_search", {});
   assert.equal(result.success, true);
 });
+
+test("the overall deadline also limits submission with a longer HTTP timeout", { timeout: 3000 }, async (t) => {
+  const requests = [];
+  const unrealMcpUrl = await serve(t, (request, response) => {
+    requests.push(request.url);
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.write('{"success":');
+  });
+
+  const result = await executeUnrealToolAsync(unrealMcpUrl, 5000, "asset_search", {}, {
+    asyncTimeoutMs: 500,
+  });
+  assert.equal(result.success, false);
+  assert.match(result.message, /submission outcome is unknown/);
+  assert.deepEqual(requests, ["/mcp/tool/task_submit"]);
+});
+
+test("the overall deadline also limits retrieval of a completed task", { timeout: 3500 }, async (t) => {
+  const requests = [];
+  const unrealMcpUrl = await serve(t, (request, response) => {
+    requests.push(request.url);
+    switch (request.url) {
+      case "/mcp/tool/task_submit":
+        return json(response, { success: true, data: { task_id: "test-task" } });
+      case "/mcp/tool/task_status":
+        return json(response, { success: true, data: { status: "completed" } });
+      case "/mcp/tool/task_result":
+        response.writeHead(200, { "Content-Type": "application/json" });
+        return response.write('{"success":');
+      default:
+        return json(response, { success: false }, 404);
+    }
+  });
+
+  const result = await executeUnrealToolAsync(unrealMcpUrl, 5000, "asset_search", {}, {
+    asyncTimeoutMs: 1000,
+    pollIntervalMs: 1,
+  });
+  assert.equal(result.success, false);
+  assert.match(result.message, /completed but failed to retrieve result/);
+  assert.deepEqual(requests, ["/mcp/tool/task_submit", "/mcp/tool/task_status", "/mcp/tool/task_result"]);
+});
+
+test("native timed_out is terminal and only increasing progress is emitted", { timeout: 3000 }, async (t) => {
+  let statusCount = 0;
+  let resultCount = 0;
+  const progress = [];
+  const unrealMcpUrl = await serve(t, (request, response) => {
+    switch (request.url) {
+      case "/mcp/tool/task_submit":
+        return json(response, { success: true, data: { task_id: "test-task" } });
+      case "/mcp/tool/task_status": {
+        const reportedProgress = [-1, 0, 0, 40, 20][statusCount++] ?? 40;
+        return json(response, {
+          success: true,
+          data: { status: statusCount < 6 ? "running" : "timed_out", progress: reportedProgress },
+        });
+      }
+      case "/mcp/tool/task_result":
+        resultCount++;
+        return json(response, { success: false, message: "Editor task timed out after 1000 ms" }, 400);
+      default:
+        return json(response, { success: false }, 404);
+    }
+  });
+
+  const result = await executeUnrealToolAsync(unrealMcpUrl, 1000, "asset_search", {}, {
+    asyncTimeoutMs: 1800,
+    pollIntervalMs: 1,
+    onProgress: ({ progress: value, total }) => progress.push({ value, total }),
+  });
+  assert.deepEqual(result, { success: false, message: "Editor task timed out after 1000 ms" });
+  assert.deepEqual(progress, [{ value: 0, total: 100 }, { value: 40, total: 100 }]);
+  assert.equal(statusCount, 6);
+  assert.equal(resultCount, 1);
+});

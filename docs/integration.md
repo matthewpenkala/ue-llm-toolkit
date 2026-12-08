@@ -19,15 +19,21 @@ The editor retains confirmation for script execution. The repository carries por
 
 The optional stdio bridge uses a pinned MCP SDK and lockfile. It discovers the editor's tools, preserves synchronous calls for older editors, and avoids retrying a submission when a response was interrupted. The HTTP routes accept loopback native clients. CLI close and restart verify the responding editor's project and process before acting.
 
+## Review patch in 1.2.1
+
+`save`, `close`, and `restart` verify the current project and editor PID. The save request carries that PID, and an editor returns a conflict if the request names another process. An incomplete or malformed save blocks shutdown. The bridge applies one deadline from task submission through result retrieval and treats an Unreal task timeout as terminal.
+
+Scheduled PIE steps that share a deadline run in input order. Profiler memory sampling uses Unreal's cross-platform API. Widget creation supports unsaved Widget Blueprints and rejects abstract classes or circular compositions before attachment. Blueprint edits validate event graph compatibility and prevent indexed default paths from writing into referenced objects outside the selected template.
+
 ## Validation
 
 | Target | Coverage |
 |---|---|
-| Windows, UE 5.7.4 | Native C++ build. All 263 Unreal automation tests passed, including 16 that emitted warnings while exercising failure paths. A live HTTP smoke check discovered 45 tools, analyzed a scene, queried profiler status, and checked JSON handling. The DataValidation commandlet exited successfully and skipped server startup. |
-| Windows, Git Bash | Shell syntax and CLI lifecycle checks with loopback fixtures. |
-| Node.js 24 on Windows | Clean install from the lockfile, three passing stdio bridge tests, and zero known vulnerabilities reported by the production dependency audit. |
+| Windows, UE 5.7.4 | Native C++ build. All 268 Unreal automation tests passed, including 16 that emitted warnings while exercising failure paths. A live editor check exercised the 45-tool API, project-verified save, scene analysis, JSON and PID validation, and a four-step PIE sequence that generated profiler memory samples. |
+| Windows, Git Bash and Python 3.14 | Shell syntax checks and four CLI integration tests against loopback fixtures. |
+| Node.js 20 and 24 on Windows | Six passing bridge tests on both Node versions, a strict locked install on Node 20, and zero known vulnerabilities reported by the production dependency audit. |
 | UE 5.6 and 5.8 | Compatibility code and fork changes are present. Separate engine installations are required for validation. |
 | UE 5.9 preview | Preview source compatibility patches are present. This is an experimental target. |
 | macOS and Linux | Source targets with no native build or runtime verification for this revision. |
 
-Run plugin automation from Unreal's Session Frontend or use `Automation RunTests UELLMToolkit+UnrealClaude` from an isolated editor. Both prefixes include tests shipped with the plugin. In `Plugin/UELLMToolkit/Resources/mcp-bridge`, run `npm ci` followed by `npm test` to verify the stdio bridge independently.
+Run plugin automation from Unreal's Session Frontend or use `Automation RunTests UELLMToolkit+UnrealClaude` from an isolated editor. Both prefixes include tests shipped with the plugin. On Windows, run `py -3 -B -m unittest discover -s Scripts/tests` from the repository root for the CLI tests. In `Plugin/UELLMToolkit/Resources/mcp-bridge`, run `npm ci` followed by `npm test` for the bridge tests.

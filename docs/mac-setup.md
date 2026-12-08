@@ -27,9 +27,9 @@ bash Scripts/ue-tool.sh help blueprint_query
 bash Scripts/ue-tool.sh call asset_search '{"search_term":"Character"}'
 ```
 
-Run `launch`, `close`, or `restart` from the project directory or one of its subdirectories. `launch` uses the project's `EngineAssociation` to find a Launcher installation. For a different location or a source build, set `UE_EDITOR` to the UnrealEditor executable inside its `.app` bundle. To use a custom toolkit port, place `--port <number>` before the command.
+Run `launch`, `save`, `close`, or `restart` from the project directory or one of its subdirectories. `launch` uses the project's `EngineAssociation` to find a Launcher installation. For a different location or a source build, set `UE_EDITOR` to the UnrealEditor executable inside its `.app` bundle. To use a custom toolkit port, place `--port <number>` before the command.
 
-Install Python 3 for compact output and for verifying project identity and save results during lifecycle operations. `close` and `restart` require a verified editor for the current project and a successful save. They refuse while a standalone game is running unless called with `--force`. `--force` also allows terminating that verified editor if it fails to exit gracefully.
+Install Python 3 for compact output and for verifying project identity and save results during lifecycle operations. Use the scripts and plugin from the same release so the CLI can verify the running editor's PID. `close` and `restart` require a successful save. They refuse while a standalone game is running unless called with `--force`. `--force` also allows terminating that verified editor if it fails to exit gracefully.
 
 ## Optional MCP bridge
 

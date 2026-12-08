@@ -3,6 +3,7 @@
 #include "WidgetEditor.h"
 
 #include "WidgetBlueprint.h"
+#include "Blueprint/WidgetBlueprintGeneratedClass.h"
 #include "Blueprint/WidgetTree.h"
 #include "Blueprint/UserWidget.h"
 #include "Components/CanvasPanel.h"
@@ -128,15 +129,24 @@ static UClass* ResolveWidgetClassByPath(const FString& Name)
 		ObjectName += TEXT("_C");
 	}
 
-	// Never hand the loader a package that doesn't exist - it logs on failure, which
-	// turns a routine "unknown class" answer into automation-test noise.
-	if (!FPackageName::IsValidLongPackageName(PackagePath, /*bIncludeReadOnlyRoots*/ true) ||
-		!FPackageName::DoesPackageExist(PackagePath))
+	if (!FPackageName::IsValidLongPackageName(PackagePath, /*bIncludeReadOnlyRoots*/ true))
 	{
 		return nullptr;
 	}
 
 	const FString GeneratedClassPath = FString::Printf(TEXT("%s.%s"), *PackagePath, *ObjectName);
+	if (UClass* LoadedClass = FindObject<UClass>(nullptr, *GeneratedClassPath))
+	{
+		return LoadedClass;
+	}
+
+	// Never hand the loader a package that doesn't exist - it logs on failure, which
+	// turns a routine "unknown class" answer into automation-test noise.
+	if (!FPackageName::DoesPackageExist(PackagePath))
+	{
+		return nullptr;
+	}
+
 	return LoadObject<UClass>(nullptr, *GeneratedClassPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
 }
 
@@ -181,14 +191,12 @@ UClass* FWidgetEditor::ResolveWidgetClass(const FString& ShortName)
 		return nullptr;
 	}
 
-	// Fast path: built-in UMG short names.
-	if (UClass** Found = ClassMap.Find(ShortName))
+	UClass* FoundClass = ClassMap.FindRef(ShortName);
+	if (!FoundClass)
 	{
-		return *Found;
+		// Explicit paths: CommonUI (or any other module) classes, and user Widget Blueprints.
+		FoundClass = ResolveWidgetClassByPath(ShortName);
 	}
-
-	// Explicit paths: CommonUI (or any other module) classes, and user Widget Blueprints.
-	UClass* FoundClass = ResolveWidgetClassByPath(ShortName);
 
 	// Legacy short-name lookup against UMG.
 	if (!FoundClass)
@@ -202,9 +210,9 @@ UClass* FWidgetEditor::ResolveWidgetClass(const FString& ShortName)
 		FoundClass = FindFirstObject<UClass>(*ShortName);
 	}
 
-	// Paths can name any UObject class, but the widget tree only holds UWidgets and
-	// ConstructWidget<UWidget> would reinterpret anything else. Reject non-widgets.
-	if (FoundClass && !FoundClass->IsChildOf(UWidget::StaticClass()))
+	// Apply the UMG designer's construction restrictions to every lookup path.
+	if (FoundClass && (!FoundClass->IsChildOf(UWidget::StaticClass()) ||
+		FoundClass->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists)))
 	{
 		return nullptr;
 	}
@@ -961,6 +969,57 @@ TSharedPtr<FJsonObject> FWidgetEditor::CreateWidgetBlueprint(const FString& Name
 // AddWidget
 // ============================================================================
 
+static bool WouldCreateWidgetCycle(const UWidgetBlueprint* Owner, const UClass* CandidateClass)
+{
+	const UClass* OwnerClass = Owner->GeneratedClass;
+	if (!OwnerClass)
+	{
+		return false;
+	}
+
+	TArray<const UClass*> Pending { CandidateClass };
+	TSet<const UClass*> Visited;
+	while (!Pending.IsEmpty())
+	{
+		const UClass* Class = Pending.Pop(EAllowShrinking::No);
+		if (Class->IsChildOf(OwnerClass))
+		{
+			return true;
+		}
+		if (Visited.Contains(Class))
+		{
+			continue;
+		}
+		Visited.Add(Class);
+
+		const UWidgetBlueprintGeneratedClass* WidgetClass = Cast<UWidgetBlueprintGeneratedClass>(Class);
+		if (!WidgetClass)
+		{
+			continue;
+		}
+
+		// Prefer the source tree so dependencies added since the last compile are visible.
+		const UWidgetBlueprint* Blueprint = Cast<UWidgetBlueprint>(WidgetClass->ClassGeneratedBy);
+		const UWidgetTree* Tree = Blueprint ? Blueprint->WidgetTree.Get() : WidgetClass->GetWidgetTreeArchetype();
+		if (!Tree || !Tree->RootWidget)
+		{
+			const UWidgetBlueprintGeneratedClass* TreeOwner = WidgetClass->FindWidgetTreeOwningClass();
+			Tree = TreeOwner ? TreeOwner->GetWidgetTreeArchetype() : nullptr;
+		}
+		if (Tree)
+		{
+			Tree->ForEachWidget([&Pending](UWidget* Widget)
+			{
+				if (Widget->IsA<UUserWidget>())
+				{
+					Pending.Add(Widget->GetClass());
+				}
+			});
+		}
+	}
+	return false;
+}
+
 TSharedPtr<FJsonObject> FWidgetEditor::AddWidget(UWidgetBlueprint* WBP, const FString& WidgetClass,
 	const FString& WidgetName, const FString& ParentName)
 {
@@ -973,6 +1032,10 @@ TSharedPtr<FJsonObject> FWidgetEditor::AddWidget(UWidgetBlueprint* WBP, const FS
 	if (!WidgetUClass)
 	{
 		return ErrorResult(FString::Printf(TEXT("Unknown widget class: %s"), *WidgetClass));
+	}
+	if (WouldCreateWidgetCycle(WBP, WidgetUClass))
+	{
+		return ErrorResult(FString::Printf(TEXT("Adding '%s' would create a circular widget reference"), *WidgetClass));
 	}
 
 	if (WBP->WidgetTree->FindWidget(FName(*WidgetName)))

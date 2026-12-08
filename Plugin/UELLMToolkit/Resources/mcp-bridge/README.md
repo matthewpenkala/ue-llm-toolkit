@@ -6,7 +6,7 @@ The Node.js bridge exposes the toolkit's editor tools to clients that support MC
 
 ### 1. Install dependencies
 
-From the `Resources/mcp-bridge` directory inside the plugin, use Node.js 18 or newer and run `npm ci`. Use `npm test` to verify the bridge against a local test server.
+From the `Resources/mcp-bridge` directory inside the plugin, use Node.js 20 or newer and run `npm ci`. Use `npm test` to verify the bridge against a local test server.
 
 ### 2. Add to Claude Code settings
 

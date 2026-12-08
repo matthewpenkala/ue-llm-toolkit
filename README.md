@@ -250,6 +250,8 @@ bash Scripts/ue-tool.sh --port 3001 call asset_search '{"search_term":"Hero"}'
 
 The API accepts native clients over loopback and expects `Content-Type: application/json` on requests with a JSON body. Use the CLI or stdio MCP bridge to connect an assistant. The editor retains its script execution confirmation.
 
+Run `save`, `close`, and `restart` from the project directory or a subdirectory. The CLI requires the endpoint to identify the project's running editor before saving or closing it. Use the scripts and plugin from the same release.
+
 ### MCP Bridge (Optional)
 
 For MCP-native clients (Claude Desktop, etc.), a Node.js bridge is included:
@@ -342,7 +344,7 @@ If you need something that isn't covered, see [CONTRIBUTING.md](CONTRIBUTING.md)
 
 - Unreal Engine with its matching C++ toolchain. This revision was built on UE 5.7.4 for Windows.
 - Bash and Python 3 for the shell helper. On Windows, use Git Bash.
-- Node.js 18 or later for the optional MCP bridge. Use a maintained Node LTS release for new installs.
+- Node.js 20 or later for the optional MCP bridge's locked dependencies. Use a maintained Node LTS release for new installs.
 
 ### Version Support
 

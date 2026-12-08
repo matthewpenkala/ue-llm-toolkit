@@ -309,8 +309,8 @@ FMCPToolResult FMCPToolRegistry::ExecuteTool(const FString& ToolName, const TSha
 
 		if (!bSignaled)
 		{
-			UE_LOG(LogUnrealClaude, Error, TEXT("Tool '%s' execution timed out after %d ms"), *ToolName, TimeoutMs);
 			const bool bAlreadyStarted = ExecutionClaimed->Exchange(true);
+			UE_LOG(LogUnrealClaude, Error, TEXT("Tool '%s' execution timed out after %d ms"), *ToolName, TimeoutMs);
 			return FMCPToolResult::Error(bAlreadyStarted
 				? TEXT("Timed out waiting for a tool that started. Check editor state before retrying.")
 				: TEXT("Tool request expired before execution and was cancelled."));

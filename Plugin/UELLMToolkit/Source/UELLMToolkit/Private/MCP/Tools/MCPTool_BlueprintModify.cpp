@@ -1148,9 +1148,6 @@ FMCPToolResult FMCPTool_BlueprintModify::ExecuteSetComponentDefault(const TShare
 		return FMCPToolResult::Error(ResolveError);
 	}
 
-	// Register with undo system
-	ComponentTemplate->Modify();
-
 	// Set the property via reflection
 	FString SetError;
 	if (!SetComponentPropertyFromJson(ComponentTemplate, PropertyPath, Value, SetError))
@@ -1444,8 +1441,6 @@ FMCPToolResult FMCPTool_BlueprintModify::ExecuteSetCDODefault(const TSharedRef<F
 		bRootedAtComponent = true;
 	}
 
-	RootObject->Modify();
-
 	FString SetError;
 	if (!SetComponentPropertyFromJson(RootObject, PropertyPath, Value, SetError))
 	{
@@ -1511,6 +1506,12 @@ bool FMCPTool_BlueprintModify::SetComponentPropertyFromJson(UObject* Template, c
 	// Navigate to the leaf property
 	UStruct* CurrentStruct = Template->GetClass();
 	void* CurrentContainer = Template;
+	UObject* IndexedValueOwner = Template;
+	const bool bIndexedPath = PropertyPath.Contains(TEXT("["));
+	auto IsOwnedSubobject = [Template](const UObject* Object)
+	{
+		return Object == Template || Object->IsIn(Template);
+	};
 
 	for (int32 i = 0; i < Segments.Num() - 1; ++i)
 	{
@@ -1568,6 +1569,13 @@ bool FMCPTool_BlueprintModify::SetComponentPropertyFromJson(UObject* Template, c
 					OutError = FString::Printf(TEXT("Element '%s[%d]' is null"), *SegName, SegIndex);
 					return false;
 				}
+				if (!IsOwnedSubobject(NestedObj))
+				{
+					OutError = FString::Printf(TEXT("Element '%s[%d]' references an object outside this template"),
+						*SegName, SegIndex);
+					return false;
+				}
+				IndexedValueOwner = NestedObj;
 				CurrentContainer = NestedObj;
 				CurrentStruct = NestedObj->GetClass();
 				continue;
@@ -1595,6 +1603,16 @@ bool FMCPTool_BlueprintModify::SetComponentPropertyFromJson(UObject* Template, c
 			{
 				OutError = FString::Printf(TEXT("Nested object '%s' is null"), *SegName);
 				return false;
+			}
+			if (bIndexedPath)
+			{
+				if (!IsOwnedSubobject(NestedObj))
+				{
+					OutError = FString::Printf(TEXT("Nested object '%s' references an object outside this template"),
+						*SegName);
+					return false;
+				}
+				IndexedValueOwner = NestedObj;
 			}
 			CurrentContainer = NestedObj;
 			CurrentStruct = NestedObj->GetClass();
@@ -1655,6 +1673,9 @@ bool FMCPTool_BlueprintModify::SetComponentPropertyFromJson(UObject* Template, c
 	{
 		ValuePtr = ResolvedLeaf->ContainerPtrToValuePtr<void>(CurrentContainer);
 	}
+
+	// The object holding the value is responsible for its undo and dirty state.
+	IndexedValueOwner->Modify();
 
 	// Type dispatch
 	if (FNumericProperty* NumProp = CastField<FNumericProperty>(LeafProp))

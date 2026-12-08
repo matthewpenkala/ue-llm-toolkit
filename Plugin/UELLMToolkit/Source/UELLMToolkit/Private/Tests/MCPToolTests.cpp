@@ -1981,10 +1981,14 @@ bool FMCPToolRegistry_EnhancedInputRegistered::RunTest(const FString& Parameters
 
 #include "BlueprintGraphEditor.h"
 #include "BlueprintLoader.h"
+#include "EdGraphSchema_K2.h"
 #include "Engine/Blueprint.h"
 #include "Engine/SimpleConstructionScript.h"
 #include "Engine/SCS_Node.h"
+#include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
+#include "MCP/Tools/MCPTool_BlueprintModify.h"
+#include "Misc/ScopeExit.h"
 #include "K2Node_CustomEvent.h"
 #include "K2Node_Self.h"
 #include "K2Node_DynamicCast.h"
@@ -1993,8 +1997,10 @@ bool FMCPToolRegistry_EnhancedInputRegistered::RunTest(const FString& Parameters
 #include "K2Node_CallFunction.h"
 #include "K2Node_VariableGet.h"
 #include "GameFramework/Actor.h"
+#include "Components/SphereComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/PrimitiveComponent.h"
+#include "UObject/Package.h"
 
 namespace BPGraphEditorTests
 {
@@ -2120,7 +2126,111 @@ bool FMCPTool_BlueprintModify_CustomEventRejectsInvalidInput::RunTest(const FStr
 	FString Error;
 	TestNull("Unsupported pins prevent event creation", FBlueprintGraphEditor::CreateNode(Graph, TEXT("CustomEvent"), Params, 0, 0, NodeId, Error));
 	TestTrue("Error identifies the unsupported type", Error.Contains(TEXT("UnavailableType")));
+
+	Input->SetStringField(TEXT("name"), UK2Node_Event::DelegateOutputName.ToString());
+	Input->SetStringField(TEXT("type"), TEXT("int32"));
+	TestNull("A parameter cannot reuse the delegate output pin", FBlueprintGraphEditor::CreateNode(Graph, TEXT("CustomEvent"), Params, 0, 0, NodeId, Error));
+	TestTrue("Error identifies the reserved parameter", Error.Contains(TEXT("reserved")));
 	TestEqual("Graph still contains the original nodes", Graph->Nodes.Num(), OriginalNodeCount);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FMCPTool_BlueprintModify_RejectsEventsInFunctionGraphs,
+	"UnrealClaude.MCP.Tools.BlueprintModify.RejectsEventsInFunctionGraphs",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
+)
+
+bool FMCPTool_BlueprintModify_RejectsEventsInFunctionGraphs::RunTest(const FString& Parameters)
+{
+	UBlueprint* BP = BPGraphEditorTests::CreateTransientActorBlueprint();
+	if (!TestNotNull("Blueprint fixture exists", BP))
+	{
+		return false;
+	}
+	UEdGraph* Graph = FBlueprintEditorUtils::CreateNewGraph(BP, FName(TEXT("TestFunction")),
+		UEdGraph::StaticClass(), UEdGraphSchema_K2::StaticClass());
+	FBlueprintEditorUtils::AddFunctionGraph<UClass>(BP, Graph, true, nullptr);
+	const int32 OriginalNodeCount = Graph->Nodes.Num();
+	const TSharedRef<FJsonObject> Params = MakeShared<FJsonObject>();
+	Params->SetStringField(TEXT("event_name"), TEXT("FunctionEvent"));
+	Params->SetStringField(TEXT("component"), TEXT("DefaultSceneRoot"));
+	Params->SetStringField(TEXT("delegate"), TEXT("OnComponentHit"));
+
+	FString NodeId, Error;
+	for (const TCHAR* NodeType : { TEXT("CustomEvent"), TEXT("ComponentBoundEvent") })
+	{
+		TestNull("Function graphs reject event nodes",
+			FBlueprintGraphEditor::CreateNode(Graph, NodeType, Params, 0, 0, NodeId, Error));
+		TestTrue("Rejection identifies the required event graph", Error.Contains(TEXT("require an event graph")));
+	}
+	TestEqual("Rejected nodes leave the function graph unchanged", Graph->Nodes.Num(), OriginalNodeCount);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FMCPTool_BlueprintModify_RejectsNonOwnedIndexedObject,
+	"UnrealClaude.MCP.Tools.BlueprintModify.RejectsNonOwnedIndexedObject",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
+)
+
+bool FMCPTool_BlueprintModify_RejectsNonOwnedIndexedObject::RunTest(const FString& Parameters)
+{
+	const FString PackageName = FString(TEXT("/Game/UELLMToolkitTests"))
+		/ FGuid::NewGuid().ToString(EGuidFormats::Digits) / TEXT("BP_PropertyOwner");
+	UPackage* Package = CreatePackage(*PackageName);
+	UBlueprint* BP = FKismetEditorUtilities::CreateBlueprint(AActor::StaticClass(), Package,
+		FName(TEXT("BP_PropertyOwner")), BPTYPE_Normal, UBlueprint::StaticClass(), UBlueprintGeneratedClass::StaticClass());
+	if (!TestNotNull("Blueprint fixture exists", BP))
+	{
+		return false;
+	}
+	ON_SCOPE_EXIT
+	{
+		BP->ClearFlags(RF_Standalone | RF_Public);
+		Package->SetDirtyFlag(false);
+	};
+
+	const FName ArrayName(TEXT("ConfiguredShapes"));
+	FEdGraphPinType PinType;
+	PinType.PinCategory = UEdGraphSchema_K2::PC_Object;
+	PinType.PinSubCategoryObject = USphereComponent::StaticClass();
+	PinType.ContainerType = EPinContainerType::Array;
+	if (!TestTrue("Fixture array variable added", FBlueprintEditorUtils::AddMemberVariable(BP, ArrayName, PinType)))
+	{
+		return false;
+	}
+	FKismetEditorUtilities::CompileBlueprint(BP);
+	UClass* GeneratedClass = BP->GeneratedClass;
+	UObject* CDO = GeneratedClass->GetDefaultObject();
+	FArrayProperty* Array = FindFProperty<FArrayProperty>(GeneratedClass, ArrayName);
+	if (!TestNotNull("Fixture array reflected in generated class", Array))
+	{
+		return false;
+	}
+	FObjectProperty* ArrayElement = CastField<FObjectProperty>(Array->Inner);
+	if (!TestNotNull("Fixture array stores object references", ArrayElement))
+	{
+		return false;
+	}
+
+	USphereComponent* ReferencedShape = NewObject<USphereComponent>(GetTransientPackage());
+	const float OriginalRadius = ReferencedShape->GetUnscaledSphereRadius();
+	FScriptArrayHelper Values(Array, Array->ContainerPtrToValuePtr<void>(CDO));
+	ArrayElement->SetObjectPropertyValue(Values.GetRawPtr(Values.AddValue()), ReferencedShape);
+	Package->SetDirtyFlag(false);
+
+	const TSharedRef<FJsonObject> Params = MakeShared<FJsonObject>();
+	Params->SetStringField(TEXT("operation"), TEXT("set_cdo_default"));
+	Params->SetStringField(TEXT("blueprint_path"), BP->GetPathName());
+	Params->SetStringField(TEXT("property"), TEXT("ConfiguredShapes[0].SphereRadius"));
+	Params->SetNumberField(TEXT("value"), OriginalRadius + 15.0f);
+	FMCPTool_BlueprintModify Tool;
+	const FMCPToolResult Result = Tool.Execute(Params);
+	TestFalse("Indexed defaults cannot modify unrelated objects", Result.bSuccess);
+	TestTrue("The error identifies the ownership restriction", Result.Message.Contains(TEXT("outside this template")));
+	TestEqual("The referenced object's value is unchanged", ReferencedShape->GetUnscaledSphereRadius(), OriginalRadius);
+	TestFalse("The rejected edit leaves the Blueprint package clean", Package->IsDirty());
 	return true;
 }
 

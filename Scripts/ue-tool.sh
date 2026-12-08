@@ -66,6 +66,13 @@ find_uproject() (
     return 1
 )
 
+require_uproject() {
+    find_uproject || {
+        echo "[ERROR] No unique .uproject found. Run from your project directory." >&2
+        return 1
+    }
+}
+
 # Auto-detect UE editor path
 find_editor() {
     local uproject="$1" editor version
@@ -139,7 +146,7 @@ force_kill_editor() {
 }
 
 plugin_responding() {
-    curl -fs --max-time 3 "$STATUS_ENDPOINT" > /dev/null 2>&1
+    curl --noproxy 127.0.0.1 -fs --max-time 3 "$STATUS_ENDPOINT" > /dev/null 2>&1
 }
 
 check_connectivity() {
@@ -151,39 +158,44 @@ check_connectivity() {
 
 # Match the endpoint to this project before any process lifecycle action.
 project_editor_pid() {
-    local uproject="$1" py status pid pids
+    local uproject="$1" py status pid
     py=$(check_python)
     if [[ -z "$py" ]]; then
         echo "[ERROR] Python 3 is required to verify the editor project." >&2
         return 1
     fi
-    status=$(curl -fs --max-time 3 "$STATUS_ENDPOINT") || {
+    status=$(curl --noproxy 127.0.0.1 -fsS --max-time 3 "$STATUS_ENDPOINT") || {
         echo "[ERROR] Could not verify the editor project on port $PORT." >&2
         return 1
     }
     pid=$("$py" -c '
 import json, os, sys
-data = json.load(sys.stdin)
-actual = data.get("projectDirectory")
-expected = os.path.dirname(sys.argv[1])
-canonical = lambda path: os.path.normcase(os.path.realpath(path))
-if data.get("status") != "running" or not actual or canonical(actual) != canonical(expected):
+
+def canonical(path):
+    return os.path.normcase(os.path.realpath(path))
+
+try:
+    data = json.load(sys.stdin.buffer)
+    if not isinstance(data, dict):
+        raise ValueError("Expected a status object")
+    actual = data.get("projectDirectory")
+    if not isinstance(actual, str) or not os.path.isabs(actual):
+        raise ValueError("Expected an absolute project directory")
+    current_directory = canonical(actual)
+    expected_directory = canonical(os.path.dirname(sys.argv[1]))
+except (ValueError, OSError):
+    sys.exit("[ERROR] Invalid toolkit status response. Cannot verify the editor project.")
+
+if data.get("status") != "running":
+    sys.exit("[ERROR] The toolkit endpoint did not report a running editor.")
+if current_directory != expected_directory:
     sys.exit("[ERROR] The toolkit endpoint belongs to a different project.")
 pid = data.get("processId")
-if pid is not None:
-    if type(pid) is not int or pid <= 1:
-        sys.exit("[ERROR] The toolkit endpoint reported an invalid process ID.")
-    print(pid)
+if type(pid) is not int or not 1 < pid <= 4294967295:
+    sys.exit("[ERROR] The toolkit endpoint must report a valid editor process ID.")
+print(pid)
 ' "$uproject" <<< "$status") || return 1
 
-    if [[ -z "$pid" ]]; then
-        pids=$(editor_pids)
-        if [[ ! "$pids" =~ ^[1-9][0-9]*$ ]]; then
-            echo "[ERROR] The toolkit endpoint lacks a process ID and the editor is ambiguous." >&2
-            return 1
-        fi
-        pid="$pids"
-    fi
     if ! editor_pid_running "$pid"; then
         echo "[ERROR] The toolkit process $pid is not a running editor." >&2
         return 1
@@ -375,39 +387,55 @@ cmd_call() {
     fi
 }
 
-cmd_save() {
-    check_connectivity
-    local py resp
+save_assets() {
+    local pid="$1" py resp
     py=$(check_python)
     if [[ -z "$py" ]]; then
         echo "[ERROR] Python 3 is required to verify the save result." >&2
         return 1
     fi
     echo "[SAVE] Saving all assets..."
-    resp=$(curl -sS --max-time 30 -w '\n%{http_code}' -X POST "$TOOL_ENDPOINT/asset" \
+    resp=$(curl --noproxy 127.0.0.1 -sS --max-time 30 -w '\n%{http_code}' -X POST "$TOOL_ENDPOINT/asset" \
         -H "Content-Type: application/json" \
+        -H "X-UE-Editor-Pid: $pid" \
         -d '{"operation":"save_all"}') || {
         echo "[ERROR] Save request failed or timed out" >&2
         return 1
     }
     if ! "$py" -c '
 import json, sys
-body, http_code = sys.stdin.read().rstrip().rsplit("\n", 1)
+
+http_code = "unknown"
 try:
+    body, status = sys.stdin.buffer.read().rstrip().rsplit(b"\n", 1)
+    if len(status) != 3 or not status.isdigit():
+        raise ValueError("Expected an HTTP status code")
+    http_code = status.decode("ascii")
     data = json.loads(body)
     if not isinstance(data, dict):
         raise ValueError("Expected a response object")
 except ValueError:
     sys.exit(f"[ERROR] Invalid save response (HTTP {http_code}).")
-message = data.get("message", "unknown error")
+message = data.get("message") or data.get("error") or "unknown error"
 if not http_code.startswith("2") or data.get("success") is not True:
     sys.exit(f"[ERROR] Save failed (HTTP {http_code}): {message}")
-if (data.get("data") or {}).get("failed_count", 0) != 0:
+details = data.get("data")
+failed_count = details.get("failed_count") if isinstance(details, dict) else None
+if type(failed_count) not in (int, float) or not 0 <= failed_count <= 2147483647 or failed_count % 1:
+    sys.exit("[ERROR] Save response did not report a valid failure count.")
+if failed_count:
     sys.exit(f"[ERROR] Save incomplete: {message}")
 ' <<< "$resp"; then
         return 1
     fi
     echo "[SAVE] Done"
+}
+
+cmd_save() {
+    local uproject pid
+    uproject=$(require_uproject) || return 1
+    pid=$(project_editor_pid "$uproject") || return 1
+    save_assets "$pid"
 }
 
 cmd_close() {
@@ -429,12 +457,9 @@ cmd_close() {
     fi
 
     local uproject pid verified_pid
-    uproject=$(find_uproject) || {
-        echo "[ERROR] No unique .uproject found. Run from your project directory." >&2
-        return 1
-    }
+    uproject=$(require_uproject) || return 1
     pid=$(project_editor_pid "$uproject") || return 1
-    cmd_save || return 1
+    save_assets "$pid" || return 1
     verified_pid=$(project_editor_pid "$uproject") || return 1
     if [[ "$pid" != "$verified_pid" ]]; then
         echo "[ERROR] The editor process changed after the save request." >&2
@@ -476,10 +501,7 @@ cmd_close() {
 
 cmd_launch() {
     local uproject editor deadline
-    uproject=$(find_uproject) || {
-        echo "[ERROR] No unique .uproject found. Run from your project directory." >&2
-        return 1
-    }
+    uproject=$(require_uproject) || return 1
 
     if editor_running; then
         echo "[LAUNCH] Editor already running"

@@ -582,106 +582,104 @@ void FPIESequenceRunner::ScheduleAllSteps()
 		return;
 	}
 
-	float CumulativeDelayMs = 0.f;
-	float MaxCompletionMs = 0.f;
-
-	for (int32 i = 0; i < Steps.Num(); ++i)
+	const TWeakPtr<FPIESequenceRunner> WeakSelf = AsShared();
+	auto ExecuteBatch = [WeakSelf, SequenceStart = StartTime](int32 First, int32 End)
 	{
-		const FPIESequenceStep& Step = Steps[i];
-		CumulativeDelayMs += Step.DelayMs;
-
-		float StepCompletionMs = CumulativeDelayMs;
-		if (Step.Type == EPIEStepType::Hold)
+		const TSharedPtr<FPIESequenceRunner> Self = WeakSelf.Pin();
+		if (!Self || Self->StartTime != SequenceStart)
 		{
-			StepCompletionMs += Step.DurationMs;
+			return false;
 		}
-		else if (Step.Type == EPIEStepType::InputTape)
+		for (int32 Index = First; Index < End; ++Index)
 		{
-			StepCompletionMs += Step.TapeValues.Num() * (1000.f / 60.f);
+			if (Self->State != EPIESequenceState::Running || !Self->Steps.IsValidIndex(Index))
+			{
+				return false;
+			}
+			Self->CurrentStepIndex = Index;
+			Self->ExecuteStep(Self->Steps[Index]);
+			if (Self->State != EPIESequenceState::Running || Self->StartTime != SequenceStart)
+			{
+				return false;
+			}
+			++Self->StepsCompleted;
 		}
-		MaxCompletionMs = FMath::Max(MaxCompletionMs, StepCompletionMs);
 
-		if (CumulativeDelayMs <= 0.f)
+		if (Self->StepsCompleted < Self->Steps.Num())
 		{
-			CurrentStepIndex = i;
-			ExecuteStep(Step);
-			StepsCompleted++;
+			return true;
 		}
-		else
+		FTimerManager* TM = Self->GetPIETimerManager();
+		if (!TM)
 		{
-			float DelaySec = CumulativeDelayMs / 1000.f;
-			int32 StepIdx = i;
-
-			FTimerHandle Handle;
-			TimerMgr->SetTimer(
-				Handle,
-				FTimerDelegate::CreateLambda([this, StepIdx]()
-				{
-					if (State != EPIESequenceState::Running) return;
-					if (StepIdx >= Steps.Num()) return;
-					CurrentStepIndex = StepIdx;
-					ExecuteStep(Steps[StepIdx]);
-					StepsCompleted++;
-					if (StepsCompleted >= Steps.Num())
-					{
-						FTimerManager* TM = GetPIETimerManager();
-						if (TM)
-						{
-							float GraceSec = 0.1f;
-							for (auto& Pair : ActiveHolds)
-							{
-								if (Pair.Value.StopHandle.IsValid())
-								{
-									float Remaining = TM->GetTimerRemaining(Pair.Value.StopHandle);
-									GraceSec = FMath::Max(GraceSec, Remaining + 0.1f);
-								}
-							}
-							for (const FActiveTape& Tape : ActiveTapes)
-							{
-								int32 RemainingFrames = Tape.TotalFrames - Tape.CurrentIndex;
-								float RemainingSec = RemainingFrames * (1.f / 60.f);
-								GraceSec = FMath::Max(GraceSec, RemainingSec + 0.1f);
-							}
-							TM->SetTimer(
-								CompletionCheckHandle,
-								FTimerDelegate::CreateSP(AsShared(), &FPIESequenceRunner::OnSequenceComplete),
-								GraceSec, false);
-						}
-						else
-						{
-							OnSequenceComplete();
-						}
-					}
-				}),
-				DelaySec, false);
-
-			ScheduledStepHandles.Add(Handle);
+			Self->OnSequenceComplete();
+			return false;
 		}
-	}
 
-	if (StepsCompleted >= Steps.Num())
-	{
 		float GraceSec = 0.1f;
-		for (auto& Pair : ActiveHolds)
+		for (const auto& Pair : Self->ActiveHolds)
 		{
 			if (Pair.Value.StopHandle.IsValid())
 			{
-				float Remaining = TimerMgr->GetTimerRemaining(Pair.Value.StopHandle);
+				const float Remaining = TM->GetTimerRemaining(Pair.Value.StopHandle);
 				GraceSec = FMath::Max(GraceSec, Remaining + 0.1f);
 			}
 		}
-		for (const FActiveTape& Tape : ActiveTapes)
+		for (const FActiveTape& Tape : Self->ActiveTapes)
 		{
-			int32 RemainingFrames = Tape.TotalFrames - Tape.CurrentIndex;
-			float RemainingSec = RemainingFrames * (1.f / 60.f);
+			const int32 RemainingFrames = Tape.TotalFrames - Tape.CurrentIndex;
+			const float RemainingSec = RemainingFrames * (1.f / 60.f);
 			GraceSec = FMath::Max(GraceSec, RemainingSec + 0.1f);
 		}
-		FTimerHandle Handle;
-		TimerMgr->SetTimer(
-			Handle,
-			FTimerDelegate::CreateSP(AsShared(), &FPIESequenceRunner::OnSequenceComplete),
+		TM->SetTimer(
+			Self->CompletionCheckHandle,
+			FTimerDelegate::CreateLambda([WeakSelf, SequenceStart]()
+			{
+				const TSharedPtr<FPIESequenceRunner> Runner = WeakSelf.Pin();
+				if (Runner && Runner->State == EPIESequenceState::Running && Runner->StartTime == SequenceStart)
+				{
+					Runner->OnSequenceComplete();
+				}
+			}),
 			GraceSec, false);
-		ScheduledStepHandles.Add(Handle);
+		return true;
+	};
+
+	double CumulativeDelayMs = 0.0;
+	for (int32 First = 0; First < Steps.Num();)
+	{
+		CumulativeDelayMs += Steps[First].DelayMs;
+		const float DelaySec = static_cast<float>(CumulativeDelayMs / 1000.0);
+		// TimerManager orders by expiration only. Keep same-frame mark and expect steps in input order.
+		int32 End = First + 1;
+		while (End < Steps.Num())
+		{
+			const double NextDelayMs = CumulativeDelayMs + Steps[End].DelayMs;
+			if (static_cast<float>(NextDelayMs / 1000.0) != DelaySec)
+			{
+				break;
+			}
+			CumulativeDelayMs = NextDelayMs;
+			++End;
+		}
+
+		if (DelaySec <= 0.f)
+		{
+			if (!ExecuteBatch(First, End))
+			{
+				return;
+			}
+		}
+		else
+		{
+			FTimerHandle Handle;
+			TimerMgr->SetTimer(
+				Handle,
+				FTimerDelegate::CreateLambda([ExecuteBatch, First, End]() { ExecuteBatch(First, End); }),
+				DelaySec, false);
+			ScheduledStepHandles.Add(Handle);
+		}
+		First = End;
 	}
 }
 
