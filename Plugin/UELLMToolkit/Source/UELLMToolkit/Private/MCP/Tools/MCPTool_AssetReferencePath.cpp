@@ -3,6 +3,9 @@
 #include "MCPTool_AssetReferencePath.h"
 #include "MCPAssetPackageRegistry.h"
 
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
+
 namespace
 {
 	using namespace UE::AssetRegistry;
@@ -67,6 +70,12 @@ namespace
 		}
 		OutPackage = FName(*Name);
 		return true;
+	}
+
+	bool IsDependencyGatheringEnabled(const TCHAR* CommandLine)
+	{
+		return !FParse::Param(CommandLine, TEXT("NoDependsGathering"))
+			|| FParse::Param(CommandLine, TEXT("ForceDependsGathering"));
 	}
 
 	FSearchResult FindPath(FName From, FName To, const FSearchOptions& Options,
@@ -212,19 +221,26 @@ FMCPToolResult FMCPTool_AssetReferencePath::Execute(const TSharedRef<FJsonObject
 	}
 
 	const IAssetRegistry& Registry = IAssetRegistry::GetChecked();
+	const bool bSearchAllRequestedBefore = Registry.IsSearchAllAssets();
 	const bool bWasGathering = IsRegistryGathering(Registry);
+	const bool bDependencyGatheringEnabled = IsDependencyGatheringEnabled(FCommandLine::Get());
 	const FDependencyQuery Query = Options.bIncludeSoft ? FDependencyQuery() : FDependencyQuery(EDependencyQuery::Hard);
 	const FSearchResult Search = FindPath(From, To, Options,
 		[&Registry, &Query](FName Package, TArray<FAssetDependency>& Dependencies)
 		{
-			return Registry.GetDependencies(FAssetIdentifier(Package), Dependencies, EDependencyCategory::Package, Query);
+			// A node can exist solely because another package refers to it. Check that
+			// the registry has indexed the package itself before trusting its adjacency.
+			return Registry.GetAssetPackageDataCopy(Package).IsSet()
+				&& Registry.GetDependencies(FAssetIdentifier(Package), Dependencies, EDependencyCategory::Package, Query);
 		}, [](FName Package)
 		{
 			return ProbePackage(Package) == EPackageAvailability::Available;
 		});
 
 	const bool bGathering = bWasGathering || IsRegistryGathering(Registry);
-	const bool bIncomplete = bGathering || Search.bDepthLimited || Search.bPackageLimited || Search.bEdgeLimited
+	const bool bSearchAllRequested = bSearchAllRequestedBefore && Registry.IsSearchAllAssets();
+	const bool bIncomplete = bGathering || !bSearchAllRequested || !bDependencyGatheringEnabled
+		|| Search.bDepthLimited || Search.bPackageLimited || Search.bEdgeLimited
 		|| Search.UnavailablePackages > 0 || Search.MissingDependencyRecords > 0;
 	const bool bFound = !Search.Path.IsEmpty();
 
@@ -258,6 +274,8 @@ FMCPToolResult FMCPTool_AssetReferencePath::Execute(const TSharedRef<FJsonObject
 	Data->SetStringField(TEXT("target_availability"), AvailabilityName(ProbePackage(To)));
 	Data->SetBoolField(TEXT("include_soft"), Options.bIncludeSoft);
 	Data->SetBoolField(TEXT("registry_gathering"), bGathering);
+	Data->SetBoolField(TEXT("registry_search_all_requested"), bSearchAllRequested);
+	Data->SetBoolField(TEXT("dependency_gathering_enabled"), bDependencyGatheringEnabled);
 	Data->SetBoolField(TEXT("shortest_path_confirmed"), bFound && !bIncomplete);
 	Data->SetNumberField(TEXT("packages_discovered"), Search.PackagesDiscovered);
 	Data->SetNumberField(TEXT("edges_examined"), Search.EdgesExamined);
@@ -284,6 +302,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMCPAssetReferencePathSearch::RunTest(const FString& Parameters)
 {
+	TestTrue(TEXT("The editor gathers dependencies by default"), IsDependencyGatheringEnabled(TEXT("")));
+	TestFalse(TEXT("Unreal can explicitly skip gathering dependencies"),
+		IsDependencyGatheringEnabled(TEXT("-NoDependsGathering")));
+	TestTrue(TEXT("Force takes precedence over the dependency gathering opt-out"),
+		IsDependencyGatheringEnabled(TEXT("-ForceDependsGathering -NoDependsGathering")));
+
 	const FName Root(TEXT("/Game/Graph/Root"));
 	const FName A(TEXT("/Game/Graph/A"));
 	const FName B(TEXT("/Game/Graph/B"));

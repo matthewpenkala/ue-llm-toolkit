@@ -177,7 +177,7 @@ test("the bound bridge recovers only its acknowledged task on the original edito
     endpointCalls.push({ path: request.url, args, pid: request.headers["x-ue-editor-pid"] });
     switch (request.url) {
       case "/mcp/tool/task_submit":
-        return json(response, { success: true, data: { task_id: taskId } });
+        return json(response, { success: true, data: { task_id: taskId, tool_name: "asset_audit" } });
       case "/mcp/tool/task_status":
         if (loseTracking && statusReads === 2) return json(response, { success: false, message: "tracking interrupted" }, 400);
         return json(response, { success: true, data: {
@@ -264,7 +264,7 @@ test("full mode preserves legacy fallback and text receipts when tracking fails"
       case "/mcp/tool/task_submit":
         return useLegacy
           ? json(response, {}, 404)
-          : json(response, { success: true, data: { task_id: "fixture-task" } });
+          : json(response, { success: true, data: { task_id: "fixture-task", tool_name: "asset_audit" } });
       case "/mcp/tool/task_status":
         return json(response, { success: false, message: "tracking interrupted" }, 400);
       default:
@@ -294,6 +294,45 @@ test("a receipt window evicts only the oldest entries", async () => {
   assert.deepEqual(checks, []);
   assert.equal((await recovery.recover("task-1")).success, true);
   assert.deepEqual(checks, ["task-1"]);
+});
+
+test("project-bound polling rejects mismatched task evidence", { timeout: 4000 }, async (t) => {
+  for (const phase of ["submission", "status", "result", "terminal verdict", "HTTP failure"]) {
+    await t.test(phase, async (t) => {
+      const own = { task_id: "our-task", tool_name: "asset_audit" };
+      const foreign = { task_id: "foreign-task", tool_name: "blueprint_query" };
+      const endpoints = [];
+      const url = await serve(t, (request, response) => {
+        endpoints.push(request.url);
+        if (request.url.endsWith("task_submit")) {
+          const data = phase === "submission" ? { ...own, tool_name: foreign.tool_name } : own;
+          return json(response, { success: true, data });
+        }
+        const status = phase === "terminal verdict" ? "failed" : "completed";
+        if (request.url.endsWith("task_status")) {
+          const identity = phase === "status" ? foreign : own;
+          return json(response, { success: true, data: { ...identity, status } });
+        }
+        const identity = phase === "result" ? foreign : own;
+        return json(response, {
+          success: true, data: { ...identity, status, success: true, data: { private_result: true } },
+        }, phase === "HTTP failure" ? 500 : 200);
+      });
+      const result = await executeUnrealToolAsync(url, 1000, own.tool_name, {}, {
+        editorPid: 4321, asyncTimeoutMs: 1500, pollIntervalMs: 1,
+      });
+      assert.equal(result.success, false);
+      assert.equal(result.data, undefined);
+      assert.equal(endpoints.filter((path) => path.endsWith("task_submit")).length, 1);
+      if (phase === "submission") {
+        assert.deepEqual(endpoints, ["/mcp/tool/task_submit"]);
+        assert.equal(result.task, undefined);
+      } else {
+        assert.deepEqual(result.task, own);
+        if (phase === "status") assert.ok(!endpoints.some((path) => path.endsWith("task_result")));
+      }
+    });
+  }
 });
 
 test("a bridge deadline preserves an acknowledged task without claiming a native timeout", { timeout: 4000 }, async (t) => {
@@ -431,6 +470,7 @@ test("a verified PID covers queue phases and process changes stop without replay
   const received = [];
   let processId = 4321;
   let switchAfterSubmit = false;
+  const task = { task_id: "verified-task", tool_name: "asset_audit" };
   const url = await serve(t, (request, response) => {
     const pid = request.headers["x-ue-editor-pid"];
     received.push([request.url, pid]);
@@ -441,10 +481,14 @@ test("a verified PID covers queue phases and process changes stop without replay
     if (request.url === "/mcp/tools") return json(response, { tools: fixtureCatalog });
     if (request.url === "/mcp/tool/task_submit") {
       if (switchAfterSubmit) processId = 4322;
-      return json(response, { success: true, data: { task_id: "verified-task" } });
+      return json(response, { success: true, data: task });
     }
-    if (request.url === "/mcp/tool/task_status") return json(response, { success: true, data: { status: "completed" } });
-    if (request.url === "/mcp/tool/task_result") return json(response, { success: true, data: { packages: [] } });
+    if (request.url === "/mcp/tool/task_status") {
+      return json(response, { success: true, data: { ...task, status: "completed" } });
+    }
+    if (request.url === "/mcp/tool/task_result") {
+      return json(response, { success: true, data: { ...task, status: "completed", success: true, data: { packages: [] } } });
+    }
     return json(response, {}, 404);
   });
   const client = await connectBridge(t, url, {
@@ -665,6 +709,30 @@ test("the deadline settles even when a transport does not reject its body read o
   assert.match(result.message, /completed but failed to retrieve result/);
   assert.equal(result.task.task_id, "test-task");
   assert.equal(resultSignal.aborted, true);
+});
+
+test("a known PID rejection stops polling even if body cleanup stalls", { timeout: 3500 }, async (t) => {
+  const endpoints = [];
+  const task = { task_id: "test-task", tool_name: "asset_search" };
+  let rejectionSignal;
+  t.mock.method(globalThis, "fetch", async (url, { signal }) => {
+    endpoints.push(new URL(url).pathname);
+    if (url.endsWith("task_submit")) {
+      return { ok: true, status: 200, json: async () => ({ success: true, data: task }) };
+    }
+    rejectionSignal = signal;
+    return { ok: false, status: 409, body: { cancel: () => new Promise(() => {}) } };
+  });
+  const result = await executeUnrealToolAsync("http://127.0.0.1:1", 100, task.tool_name, {}, {
+    editorPid: 4321,
+    asyncTimeoutMs: 400,
+    pollIntervalMs: 1,
+  });
+  assert.equal(result.success, false);
+  assert.match(result.message, /process changed/);
+  assert.deepEqual(result.task, task);
+  assert.equal(rejectionSignal.aborted, true);
+  assert.deepEqual(endpoints, ["/mcp/tool/task_submit", "/mcp/tool/task_status"]);
 });
 
 test("native timed_out is terminal and only increasing progress is emitted", { timeout: 3000 }, async (t) => {

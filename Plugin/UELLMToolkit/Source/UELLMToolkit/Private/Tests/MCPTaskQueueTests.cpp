@@ -284,6 +284,55 @@ bool FMCPTaskQueue_CancelPendingTask::RunTest(const FString& Parameters)
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FMCPTaskQueue_TerminalState,
+	"UnrealClaude.MCP.TaskQueue.TerminalState",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
+)
+
+bool FMCPTaskQueue_TerminalState::RunTest(const FString& Parameters)
+{
+	FMCPToolRegistry Registry;
+	TSharedPtr<FMCPTaskQueue> Queue = Registry.GetTaskQueue();
+	const FGuid CancelledId = Queue->SubmitTask(TEXT("get_output_log"), MakeShared<FJsonObject>());
+	const FGuid TimedOutId = Queue->SubmitTask(TEXT("get_output_log"), MakeShared<FJsonObject>(), 10);
+	const TSharedPtr<FMCPAsyncTask> Cancelled = Queue->GetTask(CancelledId);
+	const TSharedPtr<FMCPAsyncTask> TimedOut = Queue->GetTask(TimedOutId);
+	if (!TestNotNull("Cancelled task fixture", Cancelled.Get()) || !TestNotNull("Timed-out task fixture", TimedOut.Get()))
+	{
+		return false;
+	}
+
+	// Replay the ordering where cancellation wins after the worker has taken the task from the queue.
+	TestTrue("Cancelling the pending task succeeds", Queue->CancelTask(CancelledId));
+	Queue->ExecuteTask(Cancelled);
+	const TSharedPtr<FJsonObject> CancelledJson = Cancelled->ToJson(true);
+	TestEqual("Dispatch preserves the cancelled state", CancelledJson->GetStringField(TEXT("status")), TEXT("cancelled"));
+	TestFalse("The cancelled task never started", CancelledJson->HasField(TEXT("started_at")));
+	TestEqual("The cancelled task has zero execution time", CancelledJson->GetNumberField(TEXT("duration_ms")), 0.0);
+	TestTrue("The cancelled task has a real completion time", Cancelled->CompletedTime >= Cancelled->SubmittedTime);
+	TestEqual("Dispatch preserves the cancellation result", CancelledJson->GetStringField(TEXT("message")), TEXT("Task cancelled before execution"));
+
+	// Reproduce the timeout and then let the worker report an outcome without starting a worker thread.
+	TimedOut->StartedTime = FDateTime::UtcNow() - FTimespan::FromSeconds(1);
+	TimedOut->Status.Store(EMCPTaskStatus::Running);
+	AddExpectedMessagePlain(TEXT("Task timed out:"), ELogVerbosity::Warning);
+	Queue->CheckTimeouts();
+	const FDateTime TimeoutTime = TimedOut->CompletedTime;
+	Queue->FinishTask(*TimedOut, FMCPToolResult::Success(TEXT("Late success")));
+	TestFalse("A terminal task cannot be cancelled again", Queue->CancelTask(TimedOutId));
+	Queue->CleanupOldTasks();
+	FMCPToolResult Result;
+	TestTrue("A fresh timeout result survives cleanup", Queue->GetTaskResult(TimedOutId, Result));
+	TestEqual("The worker preserves the timeout result", Result.Message, TEXT("Task timed out after 10 ms"));
+	TestTrue("The worker preserves the completion time", TimedOut->CompletedTime == TimeoutTime && TimeoutTime > TimedOut->StartedTime);
+	const TSharedPtr<FJsonObject> TimeoutJson = TimedOut->ToJson(true);
+	TestEqual("Recovery sees a stable timeout status", TimeoutJson->GetStringField(TEXT("status")), TEXT("timed_out"));
+	TestEqual("Recovery sees completed progress", TimeoutJson->GetIntegerField(TEXT("progress")), 100);
+	TestFalse("A timeout never reports success", TimeoutJson->GetBoolField(TEXT("success")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FMCPTaskQueue_CancelNonExistentTask,
 	"UnrealClaude.MCP.TaskQueue.CancelNonExistentTask",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter

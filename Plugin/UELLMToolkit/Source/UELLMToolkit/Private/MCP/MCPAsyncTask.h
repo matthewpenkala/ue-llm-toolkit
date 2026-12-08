@@ -42,7 +42,7 @@ struct FMCPAsyncTask
 	/** Current status of the task */
 	TAtomic<EMCPTaskStatus> Status;
 
-	/** Result of the task execution (valid when Completed or Failed) */
+	/** Result of the task execution (published with the terminal status) */
 	FMCPToolResult Result;
 
 	/** Progress percentage (0-100), -1 if not applicable */
@@ -70,6 +70,8 @@ struct FMCPAsyncTask
 		: Status(EMCPTaskStatus::Pending)
 		, Progress(-1)
 		, SubmittedTime(FDateTime::UtcNow())
+		, StartedTime(FDateTime::MinValue())
+		, CompletedTime(FDateTime::MinValue())
 		, TimeoutMs(0)
 		, bCancellationRequested(false)
 	{
@@ -91,23 +93,28 @@ struct FMCPAsyncTask
 		}
 	}
 
-	/** Check if task is in a terminal state */
-	bool IsComplete() const
+	static bool IsTerminal(EMCPTaskStatus CurrentStatus)
 	{
-		EMCPTaskStatus CurrentStatus = Status.Load();
 		return CurrentStatus == EMCPTaskStatus::Completed ||
 			   CurrentStatus == EMCPTaskStatus::Failed ||
 			   CurrentStatus == EMCPTaskStatus::Cancelled ||
 			   CurrentStatus == EMCPTaskStatus::TimedOut;
 	}
 
+	/** Check if task is in a terminal state */
+	bool IsComplete() const
+	{
+		return IsTerminal(Status.Load());
+	}
+
 	/** Convert task info to JSON for API responses */
 	TSharedPtr<FJsonObject> ToJson(bool bIncludeResult = false) const
 	{
+		const EMCPTaskStatus SnapshotStatus = Status.Load();
 		TSharedPtr<FJsonObject> Json = MakeShared<FJsonObject>();
 		Json->SetStringField(TEXT("task_id"), TaskId.ToString());
 		Json->SetStringField(TEXT("tool_name"), ToolName);
-		Json->SetStringField(TEXT("status"), StatusToString(Status.Load()));
+		Json->SetStringField(TEXT("status"), StatusToString(SnapshotStatus));
 		Json->SetNumberField(TEXT("progress"), Progress.Load());
 
 		if (!ProgressMessage.IsEmpty())
@@ -117,18 +124,17 @@ struct FMCPAsyncTask
 
 		Json->SetStringField(TEXT("submitted_at"), SubmittedTime.ToIso8601());
 
-		if (Status.Load() != EMCPTaskStatus::Pending)
+		const bool bStarted = SnapshotStatus != EMCPTaskStatus::Pending && StartedTime != FDateTime::MinValue();
+		if (bStarted)
 		{
 			Json->SetStringField(TEXT("started_at"), StartedTime.ToIso8601());
 		}
 
-		if (IsComplete())
+		if (IsTerminal(SnapshotStatus))
 		{
 			Json->SetStringField(TEXT("completed_at"), CompletedTime.ToIso8601());
 
-			// Calculate duration
-			FTimespan Duration = CompletedTime - StartedTime;
-			Json->SetNumberField(TEXT("duration_ms"), Duration.GetTotalMilliseconds());
+			Json->SetNumberField(TEXT("duration_ms"), bStarted ? (CompletedTime - StartedTime).GetTotalMilliseconds() : 0.0);
 
 			if (bIncludeResult)
 			{

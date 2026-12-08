@@ -5,6 +5,18 @@
 #include "UnrealClaudeModule.h"
 #include "Async/Async.h"
 
+namespace
+{
+	// The caller holds TasksLock. Readers may access terminal fields after loading Status.
+	void PublishTerminalTask(FMCPAsyncTask& Task, EMCPTaskStatus TerminalStatus, FMCPToolResult Result, FDateTime CompletedTime)
+	{
+		Task.Result = MoveTemp(Result);
+		Task.CompletedTime = CompletedTime;
+		Task.Progress.Store(100);
+		Task.Status.Store(TerminalStatus);
+	}
+}
+
 FMCPTaskQueue::FMCPTaskQueue(FMCPToolRegistry* InToolRegistry)
 	: ToolRegistry(InToolRegistry)
 	, RunningTaskCount(0)
@@ -172,7 +184,8 @@ bool FMCPTaskQueue::GetTaskResult(const FGuid& TaskId, FMCPToolResult& OutResult
 
 bool FMCPTaskQueue::CancelTask(const FGuid& TaskId)
 {
-	TSharedPtr<FMCPAsyncTask> Task = GetTask(TaskId);
+	FScopeLock Lock(&TasksLock);
+	TSharedPtr<FMCPAsyncTask> Task = Tasks.FindRef(TaskId);
 	if (!Task.IsValid())
 	{
 		return false;
@@ -182,9 +195,8 @@ bool FMCPTaskQueue::CancelTask(const FGuid& TaskId)
 	if (CurrentStatus == EMCPTaskStatus::Pending)
 	{
 		// Can immediately cancel pending tasks
-		Task->Status.Store(EMCPTaskStatus::Cancelled);
-		Task->CompletedTime = FDateTime::UtcNow();
-		Task->Result = FMCPToolResult::Error(TEXT("Task cancelled before execution"));
+		PublishTerminalTask(*Task, EMCPTaskStatus::Cancelled,
+			FMCPToolResult::Error(TEXT("Task cancelled before execution")), FDateTime::UtcNow());
 		UE_LOG(LogUnrealClaude, Log, TEXT("Task cancelled (pending): %s"), *TaskId.ToString());
 		return true;
 	}
@@ -327,18 +339,29 @@ void FMCPTaskQueue::ExecuteTask(TSharedPtr<FMCPAsyncTask> Task)
 		return;
 	}
 
-	// Mark as running
-	Task->Status.Store(EMCPTaskStatus::Running);
-	Task->StartedTime = FDateTime::UtcNow();
+	{
+		FScopeLock Lock(&TasksLock);
+		// Cancellation may have won after the worker dequeued the task.
+		if (Task->Status.Load() != EMCPTaskStatus::Pending)
+		{
+			return;
+		}
+		if (Task->bCancellationRequested)
+		{
+			PublishTerminalTask(*Task, EMCPTaskStatus::Cancelled,
+				FMCPToolResult::Error(TEXT("Task cancelled before execution")), FDateTime::UtcNow());
+			return;
+		}
+		Task->StartedTime = FDateTime::UtcNow();
+		Task->Status.Store(EMCPTaskStatus::Running);
+	}
 
 	UE_LOG(LogUnrealClaude, Log, TEXT("Task started: %s (tool: %s)"), *Task->TaskId.ToString(), *Task->ToolName);
 
 	// Check for early cancellation
 	if (Task->bCancellationRequested)
 	{
-		Task->Status.Store(EMCPTaskStatus::Cancelled);
-		Task->CompletedTime = FDateTime::UtcNow();
-		Task->Result = FMCPToolResult::Error(TEXT("Task cancelled"));
+		FinishTask(*Task, FMCPToolResult::Error(TEXT("Task cancelled")));
 		return;
 	}
 
@@ -364,11 +387,7 @@ void FMCPTaskQueue::ExecuteTask(TSharedPtr<FMCPAsyncTask> Task)
 		FEvent* RawEvent = FPlatformProcess::GetSynchEventFromPool();
 		if (!RawEvent)
 		{
-			Result = FMCPToolResult::Error(TEXT("Failed to allocate sync event for tool execution"));
-			Task->Status.Store(EMCPTaskStatus::Failed);
-			Task->CompletedTime = FDateTime::UtcNow();
-			Task->Result = Result;
-			Task->Progress.Store(100);
+			FinishTask(*Task, FMCPToolResult::Error(TEXT("Failed to allocate sync event for tool execution")));
 			return;
 		}
 		TSharedPtr<FEvent, ESPMode::ThreadSafe> CompletionEvent = MakeShareable(RawEvent,
@@ -401,25 +420,31 @@ void FMCPTaskQueue::ExecuteTask(TSharedPtr<FMCPAsyncTask> Task)
 		Result = ToolRegistry->ExecuteTool(Task->ToolName, Params);
 	}
 
-	// Check for cancellation after execution
-	if (Task->bCancellationRequested)
+	FinishTask(*Task, MoveTemp(Result));
+}
+
+void FMCPTaskQueue::FinishTask(FMCPAsyncTask& Task, FMCPToolResult Result)
+{
+	FScopeLock Lock(&TasksLock);
+	// A timeout may have published an outcome while the tool was still returning.
+	if (Task.Status.Load() != EMCPTaskStatus::Running)
 	{
-		Task->Status.Store(EMCPTaskStatus::Cancelled);
-		Task->Result = FMCPToolResult::Error(TEXT("Task cancelled during execution"));
+		return;
 	}
-	else
+	EMCPTaskStatus Status = Result.bSuccess ? EMCPTaskStatus::Completed : EMCPTaskStatus::Failed;
+	if (Task.bCancellationRequested)
 	{
-		Task->Status.Store(Result.bSuccess ? EMCPTaskStatus::Completed : EMCPTaskStatus::Failed);
-		Task->Result = Result;
+		Status = EMCPTaskStatus::Cancelled;
+		Result = FMCPToolResult::Error(TEXT("Task cancelled during execution"));
 	}
 
-	Task->CompletedTime = FDateTime::UtcNow();
-	Task->Progress.Store(100);
+	const FDateTime CompletedTime = FDateTime::UtcNow();
+	PublishTerminalTask(Task, Status, MoveTemp(Result), CompletedTime);
 
-	FTimespan Duration = Task->CompletedTime - Task->StartedTime;
+	FTimespan Duration = CompletedTime - Task.StartedTime;
 	UE_LOG(LogUnrealClaude, Log, TEXT("Task completed: %s (status: %s, duration: %.2fs)"),
-		*Task->TaskId.ToString(),
-		*FMCPAsyncTask::StatusToString(Task->Status.Load()),
+		*Task.TaskId.ToString(),
+		*FMCPAsyncTask::StatusToString(Status),
 		Duration.GetTotalSeconds());
 }
 
@@ -465,10 +490,8 @@ void FMCPTaskQueue::CheckTimeouts()
 			if (Elapsed.GetTotalMilliseconds() > Task->TimeoutMs)
 			{
 				Task->bCancellationRequested = true;
-				Task->Status.Store(EMCPTaskStatus::TimedOut);
-				Task->CompletedTime = Now;
-				Task->Result = FMCPToolResult::Error(
-					FString::Printf(TEXT("Task timed out after %d ms"), Task->TimeoutMs));
+				PublishTerminalTask(*Task, EMCPTaskStatus::TimedOut, FMCPToolResult::Error(
+					FString::Printf(TEXT("Task timed out after %d ms"), Task->TimeoutMs)), Now);
 				UE_LOG(LogUnrealClaude, Warning, TEXT("Task timed out: %s"), *Task->TaskId.ToString());
 			}
 		}

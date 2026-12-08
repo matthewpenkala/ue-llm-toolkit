@@ -54,16 +54,36 @@ bool FMCPAssetReferencePathSaved::RunTest(const FString& Parameters)
 
 	FSavePackageArgs SaveArgs;
 	SaveArgs.TopLevelFlags = RF_Public | RF_Standalone;
-	if (!TestTrue(TEXT("Saved target"), UPackage::SavePackage(TargetPackage, Target, *TargetFile, SaveArgs))
-		|| !TestTrue(TEXT("Saved source"), UPackage::SavePackage(SourcePackage, Source, *SourceFile, SaveArgs)))
+	if (!TestTrue(TEXT("Saved source"), UPackage::SavePackage(SourcePackage, Source, *SourceFile, SaveArgs)))
 	{
 		return false;
 	}
-	IAssetRegistry::GetChecked().ScanFilesSynchronous({SourceFile, TargetFile}, /*bForceRescan=*/true);
+	IAssetRegistry& Registry = IAssetRegistry::GetChecked();
+	Registry.ScanFilesSynchronous({SourceFile}, /*bForceRescan=*/true);
+	if (!TestTrue(TEXT("Saved target after indexing the source"), UPackage::SavePackage(TargetPackage, Target, *TargetFile, SaveArgs)))
+	{
+		return false;
+	}
 
 	FMCPTool_AssetReferencePath Tool;
 	const TSharedRef<FJsonObject> Params = MakeShared<FJsonObject>();
 	Params->SetStringField(TEXT("from_package"), SourceName);
+	Params->SetStringField(TEXT("to_package"), Mount + TEXT("Unreferenced"));
+	TArray<FAssetDependency> PlaceholderDependencies;
+	const FName TargetPackageName(*TargetName);
+	TestTrue(TEXT("The source reference creates a dependency node for the target"),
+		Registry.GetDependencies(FAssetIdentifier(TargetPackageName), PlaceholderDependencies, UE::AssetRegistry::EDependencyCategory::Package));
+	TestFalse(TEXT("The existing target file has no indexed package data yet"), Registry.GetAssetPackageDataCopy(TargetPackageName).IsSet());
+	const FMCPToolResult Unindexed = Tool.Execute(Params);
+	if (TestTrue(TEXT("The query reports incomplete metadata successfully"), Unindexed.bSuccess && Unindexed.Data.IsValid()))
+	{
+		TestEqual(TEXT("A placeholder node does not prove the graph is exhausted"),
+			Unindexed.Data->GetStringField(TEXT("status")), FString(TEXT("incomplete")));
+		TestEqual(TEXT("The available target contributes a missing registry record"),
+			Unindexed.Data->GetNumberField(TEXT("missing_dependency_records")), 1.0);
+	}
+
+	Registry.ScanFilesSynchronous({TargetFile}, /*bForceRescan=*/true);
 	Params->SetStringField(TEXT("to_package"), TargetName);
 	Params->SetNumberField(TEXT("max_depth"), 1.5);
 	TestFalse(TEXT("A fractional depth is rejected"), Tool.Execute(Params).bSuccess);
@@ -81,6 +101,14 @@ bool FMCPAssetReferencePathSaved::RunTest(const FString& Parameters)
 		TestEqual(TEXT("Edge names its destination"), Edges[0]->AsObject()->GetStringField(TEXT("to")), TargetName);
 		TestTrue(TEXT("Witness is a hard edge"), Edges[0]->AsObject()->GetBoolField(TEXT("hard")));
 	}
+	Params->SetStringField(TEXT("to_package"), SourceName);
+	const FMCPToolResult ZeroHop = Tool.Execute(Params);
+	if (TestTrue(TEXT("A zero-hop request succeeds for an available source"), ZeroHop.bSuccess && ZeroHop.Data.IsValid()))
+	{
+		TestEqual(TEXT("The zero-hop path is found"), ZeroHop.Data->GetStringField(TEXT("status")), FString(TEXT("found")));
+		TestTrue(TEXT("The zero-hop path has no edges"), ZeroHop.Data->GetArrayField(TEXT("edges")).IsEmpty());
+	}
+	Params->SetStringField(TEXT("to_package"), TargetName);
 
 	if (!TestTrue(TEXT("Removed target file without rescanning"), Files.Delete(*TargetFile, true, true)))
 	{

@@ -109,8 +109,13 @@ protected:
 	virtual void Exit() override;
 
 private:
+	friend class FMCPTaskQueue_TerminalState;
+
 	/** Execute a single task */
 	void ExecuteTask(TSharedPtr<FMCPAsyncTask> Task);
+
+	/** Publish a worker outcome if the task is still running. */
+	void FinishTask(FMCPAsyncTask& Task, FMCPToolResult Result);
 
 	/** Clean up old completed tasks */
 	void CleanupOldTasks();
@@ -130,7 +135,7 @@ private:
 	/** Currently running task count */
 	TAtomic<int32> RunningTaskCount;
 
-	/** Lock for task map access */
+	/** Lock for task map access and state transitions */
 	mutable FCriticalSection TasksLock;
 
 	/** Worker thread */

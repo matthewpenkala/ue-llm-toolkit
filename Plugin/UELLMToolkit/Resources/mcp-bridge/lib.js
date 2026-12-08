@@ -39,7 +39,7 @@ async function fetchEditorRequest(url, options, timeoutMs, editorPid, readBody =
   const request = async () => {
     const response = await fetch(url, { ...options, headers, redirect: "error", signal: controller.signal });
     if (editorPid !== undefined && response.status === 409) {
-      await response.body?.cancel();
+      controller.abort();
       throw new EditorChangedError();
     }
     const result = { ok: response.ok, status: response.status, statusText: response.statusText };
@@ -199,12 +199,22 @@ async function fetchTask(baseUrl, endpoint, timeoutMs, taskId, editorPid) {
   }, timeoutMs, editorPid);
 }
 
-function normalizeTaskResult(result, taskId, toolName, status) {
+function matchesTask(task, taskId, toolName) {
+  return task?.task_id === taskId && task.tool_name === toolName;
+}
+
+function isTaskResultResponse(response) {
+  // The editor uses HTTP 400 for valid terminal failures as well as missing results.
+  return response.ok || (response.status === 400 && response.data?.success === false);
+}
+
+function normalizeTaskResult(response, taskId, toolName, status) {
+  if (!isTaskResultResponse(response)) return null;
+  const result = response.data;
   // Unreal wraps the actual tool payload in FMCPAsyncTask metadata.
   const nativeTask = result?.data;
-  if (nativeTask?.task_id !== taskId || nativeTask.tool_name !== toolName
-    || nativeTask.status !== status || typeof nativeTask.success !== "boolean"
-    || result.success !== nativeTask.success) return null;
+  if (!matchesTask(nativeTask, taskId, toolName) || nativeTask.status !== status
+    || nativeTask.success !== (status === "completed") || result.success !== nativeTask.success) return null;
   const { data, ...task } = nativeTask;
   return { ...result, data, task };
 }
@@ -219,7 +229,7 @@ export async function recoverUnrealTask(baseUrl, timeoutMs, receipt, editorPid) 
       return fail(`The editor could not read the recorded task: ${report?.message || `HTTP ${statusResponse.status}`}. It may have expired.`);
     }
     const task = report.data;
-    if (task?.task_id !== taskId || task.tool_name !== toolName) {
+    if (!matchesTask(task, taskId, toolName)) {
       return fail("The editor returned status for a different task or tool.");
     }
     if (ACTIVE_TASK_STATES.has(task.status)) {
@@ -228,14 +238,8 @@ export async function recoverUnrealTask(baseUrl, timeoutMs, receipt, editorPid) 
     if (!TERMINAL_TASK_STATES.has(task.status)) return fail("The editor returned an unknown task status.");
 
     const resultResponse = await fetchTask(baseUrl, "task_result", timeoutMs, taskId, editorPid);
-    const result = resultResponse.data;
-    // The editor uses HTTP 400 for valid terminal failures as well as missing results.
-    const resultHttpStatus = resultResponse.ok || (resultResponse.status === 400 && result?.success === false);
-    const normalized = resultHttpStatus && normalizeTaskResult(result, taskId, toolName, task.status);
-    if (!normalized || normalized.success !== (task.status === "completed")) {
-      return fail("The editor did not return a matching task result. It may have expired.");
-    }
-    return normalized;
+    return normalizeTaskResult(resultResponse, taskId, toolName, task.status)
+      ?? fail("The editor did not return a matching task result. It may have expired.");
   } catch (error) {
     return fail(`Could not recover the recorded task: ${error.message}`);
   }
@@ -303,6 +307,9 @@ export async function executeUnrealToolAsync(baseUrl, timeoutMs, toolName, args,
     if (submitData?.success !== true || typeof taskId !== "string" || !taskId) {
       return { success: false, message: "Task submission outcome is unknown: missing task identifier" };
     }
+    if (editorPid !== undefined && !matchesTask(submitData.data, taskId, toolName)) {
+      return { success: false, message: "Task submission outcome is unknown: acknowledgement named a different tool" };
+    }
     log.debug("Task submitted", { tool: toolName, taskId });
   } catch (error) {
     if (error instanceof EditorChangedError) return { success: false, message: error.message };
@@ -327,6 +334,13 @@ export async function executeUnrealToolAsync(baseUrl, timeoutMs, toolName, args,
       if (statusResponse.status === 400 && statusData?.success === false) {
         return trackingFailed(`Could not track task ${taskId}: ${statusData.message || statusData.error || "invalid task status"}`);
       }
+      if (statusResponse.ok && editorPid !== undefined) {
+        const snapshot = statusData?.data;
+        if (statusData?.success !== true || !matchesTask(snapshot, taskId, toolName)
+          || !(ACTIVE_TASK_STATES.has(snapshot.status) || TERMINAL_TASK_STATES.has(snapshot.status))) {
+          return trackingFailed("The editor did not return a matching task status. The task outcome is unknown.");
+        }
+      }
       taskStatus = statusData?.data?.status ?? statusData?.status;
       if (!statusResponse.ok || typeof taskStatus !== "string") {
         throw new Error(`Invalid task status response (HTTP ${statusResponse.status})`);
@@ -350,13 +364,14 @@ export async function executeUnrealToolAsync(baseUrl, timeoutMs, toolName, args,
       if (resultBudget <= 0) break;
       try {
         const resultResponse = await fetchTask(baseUrl, "task_result", Math.min(timeoutMs, resultBudget), taskId, editorPid);
+        const normalized = normalizeTaskResult(resultResponse, taskId, toolName, taskStatus);
+        if (normalized) return normalized;
+
         const resultData = resultResponse.data;
-        if (typeof resultData?.success !== "boolean") {
-          throw new Error(`Invalid task result response (HTTP ${resultResponse.status})`);
+        if (editorPid !== undefined || !isTaskResultResponse(resultResponse) || typeof resultData?.success !== "boolean") {
+          throw new Error(`The editor did not return a matching task result (HTTP ${resultResponse.status})`);
         }
         log.debug("Task completed", { tool: toolName, taskId, status: taskStatus });
-        const normalized = normalizeTaskResult(resultData, taskId, toolName, taskStatus);
-        if (normalized) return normalized;
         return resultData.success ? resultData : { ...resultData, task };
       } catch (error) {
         if (error instanceof EditorChangedError) return trackingFailed(error.message);
