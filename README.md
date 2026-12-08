@@ -47,7 +47,7 @@ YourProject/
   YourProject.uproject
 ```
 
-Open your `.uproject` in Unreal Editor with your platform's C++ toolchain installed. Build when prompted. For a C++ project, you can also build its Editor target before opening it. The plugin starts an HTTP server on loopback port `3000`.
+Open your `.uproject` in Unreal Editor with your platform's C++ toolchain installed. Build when prompted. For a C++ project, you can also build its Editor target before opening it. The plugin starts an HTTP server on loopback port `3000`. See [macOS setup](docs/mac-setup.md) for Xcode and launcher discovery.
 
 Verify:
 
@@ -273,7 +273,7 @@ bash Scripts/build.sh           # auto-detect and build (default)
 bash Scripts/build.sh --live    # force live coding (editor must be running)
 bash Scripts/build.sh --vs      # force VS build
 bash Scripts/build.sh --clean   # close editor + VS build
-bash Scripts/build.sh --full    # close everything, regenerate project files, rebuild from scratch
+bash Scripts/build.sh --full    # close the project editor, regenerate project files, and rebuild
 ```
 
 **Auto mode** (`--auto`) escalates automatically:
