@@ -41,6 +41,9 @@
 #include "Components/ListView.h"
 #include "Components/GridSlot.h"
 #include "Components/PanelWidget.h"
+#include "Components/Widget.h"
+#include "Misc/PackageName.h"
+#include "Misc/Paths.h"
 #include "EditorAssetLibrary.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Engine/Engine.h"
@@ -81,6 +84,62 @@ TSharedPtr<FJsonObject> FWidgetEditor::ErrorResult(const FString& Message)
 // Widget Class Resolution
 // ============================================================================
 
+/**
+ * Resolves a path-like name to a class. Handles two shapes:
+ *   - a fully qualified class path (/Script/CommonUI.CommonTextBlock)
+ *   - a content path to a Widget Blueprint (/Game/UI/W_Foo), whose class is the
+ *     generated class /Game/UI/W_Foo.W_Foo_C rather than the asset object itself
+ * Returns nullptr for names that are not path-like, so callers can fall through
+ * to short-name lookup.
+ */
+static UClass* ResolveWidgetClassByPath(const FString& Name)
+{
+	if (!Name.Contains(TEXT(".")) && !Name.Contains(TEXT("/")))
+	{
+		return nullptr;
+	}
+
+	// Already loaded, in whatever path form the caller used: /Script/<Module>.<Class>,
+	// or a Blueprint generated class /Game/UI/W_Foo.W_Foo_C.
+	if (UClass* Direct = FindObject<UClass>(nullptr, *Name))
+	{
+		return Direct;
+	}
+
+	// Script packages are never loaded from disk, so a miss above just means the
+	// owning module isn't loaded - the loader cannot help, and would log if asked.
+	if (Name.StartsWith(TEXT("/Script/")))
+	{
+		return nullptr;
+	}
+
+	// Content path: derive the generated-class path. The object name defaults to the
+	// last path component when the caller omitted the .Object suffix.
+	FString PackagePath;
+	FString ObjectName;
+	if (!Name.Split(TEXT("."), &PackagePath, &ObjectName))
+	{
+		PackagePath = Name;
+		ObjectName = FPaths::GetCleanFilename(Name);
+	}
+
+	if (!ObjectName.EndsWith(TEXT("_C")))
+	{
+		ObjectName += TEXT("_C");
+	}
+
+	// Never hand the loader a package that doesn't exist - it logs on failure, which
+	// turns a routine "unknown class" answer into automation-test noise.
+	if (!FPackageName::IsValidLongPackageName(PackagePath, /*bIncludeReadOnlyRoots*/ true) ||
+		!FPackageName::DoesPackageExist(PackagePath))
+	{
+		return nullptr;
+	}
+
+	const FString GeneratedClassPath = FString::Printf(TEXT("%s.%s"), *PackagePath, *ObjectName);
+	return LoadObject<UClass>(nullptr, *GeneratedClassPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+}
+
 UClass* FWidgetEditor::ResolveWidgetClass(const FString& ShortName)
 {
 	static TMap<FString, UClass*> ClassMap;
@@ -117,13 +176,66 @@ UClass* FWidgetEditor::ResolveWidgetClass(const FString& ShortName)
 		ClassMap.Add(TEXT("ListView"), UListView::StaticClass());
 	}
 
+	if (ShortName.IsEmpty())
+	{
+		return nullptr;
+	}
+
+	// Fast path: built-in UMG short names.
 	if (UClass** Found = ClassMap.Find(ShortName))
 	{
 		return *Found;
 	}
 
-	UClass* FoundClass = FindObject<UClass>(nullptr, *FString::Printf(TEXT("/Script/UMG.%s"), *ShortName));
+	// Explicit paths: CommonUI (or any other module) classes, and user Widget Blueprints.
+	UClass* FoundClass = ResolveWidgetClassByPath(ShortName);
+
+	// Legacy short-name lookup against UMG.
+	if (!FoundClass)
+	{
+		FoundClass = FindObject<UClass>(nullptr, *FString::Printf(TEXT("/Script/UMG.%s"), *ShortName));
+	}
+
+	// Last resort: short name of any loaded class (e.g. "CommonTextBlock").
+	if (!FoundClass)
+	{
+		FoundClass = FindFirstObject<UClass>(*ShortName);
+	}
+
+	// Paths can name any UObject class, but the widget tree only holds UWidgets and
+	// ConstructWidget<UWidget> would reinterpret anything else. Reject non-widgets.
+	if (FoundClass && !FoundClass->IsChildOf(UWidget::StaticClass()))
+	{
+		return nullptr;
+	}
+
 	return FoundClass;
+}
+
+// ============================================================================
+// Widget Variable Registration
+// ============================================================================
+
+/**
+ * Every widget in the tree becomes a variable on the generated class, and UE 5.7's
+ * WidgetBlueprintCompiler ensureAlways()es if one has no entry in the Blueprint's
+ * name->GUID map (WidgetBlueprintCompiler.cpp:794). The designer registers widgets
+ * through these hooks; anything building a tree by hand has to do the same.
+ */
+static void RegisterWidgetVariable(UWidgetBlueprint* WBP, const UWidget* Widget)
+{
+	if (WBP && Widget && !WBP->WidgetVariableNameToGuidMap.Contains(Widget->GetFName()))
+	{
+		WBP->OnVariableAdded(Widget->GetFName());
+	}
+}
+
+static void UnregisterWidgetVariable(UWidgetBlueprint* WBP, const UWidget* Widget)
+{
+	if (WBP && Widget)
+	{
+		WBP->OnVariableRemoved(Widget->GetFName());
+	}
 }
 
 // ============================================================================
@@ -809,6 +921,7 @@ TSharedPtr<FJsonObject> FWidgetEditor::CreateWidgetBlueprint(const FString& Name
 		if (Root)
 		{
 			WBP->WidgetTree->RootWidget = Root;
+			RegisterWidgetVariable(WBP, Root);
 		}
 	}
 
@@ -877,6 +990,7 @@ TSharedPtr<FJsonObject> FWidgetEditor::AddWidget(UWidgetBlueprint* WBP, const FS
 		if (!WBP->WidgetTree->RootWidget)
 		{
 			WBP->WidgetTree->RootWidget = NewWidget;
+			RegisterWidgetVariable(WBP, NewWidget);
 
 			WBP->MarkPackageDirty();
 			FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(WBP);
@@ -901,6 +1015,8 @@ TSharedPtr<FJsonObject> FWidgetEditor::AddWidget(UWidgetBlueprint* WBP, const FS
 		WBP->WidgetTree->RemoveWidget(NewWidget);
 		return ErrorResult(TEXT("AddChild returned null slot"));
 	}
+
+	RegisterWidgetVariable(WBP, NewWidget);
 
 	WBP->MarkPackageDirty();
 	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(WBP);
@@ -937,6 +1053,8 @@ TSharedPtr<FJsonObject> FWidgetEditor::RemoveWidget(UWidgetBlueprint* WBP, const
 	{
 		return ErrorResult(FString::Printf(TEXT("Failed to remove widget: %s"), *WidgetName));
 	}
+
+	UnregisterWidgetVariable(WBP, Widget);
 
 	WBP->MarkPackageDirty();
 	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(WBP);
@@ -979,6 +1097,17 @@ TSharedPtr<FJsonObject> FWidgetEditor::SetWidgetProperty(UWidgetBlueprint* WBP, 
 	{
 		Widget->SetIsEnabled(BoolVal);
 		SetProperties.Add(TEXT("is_enabled"));
+	}
+
+	// The designer's "Is Variable" checkbox. Every widget gets a generated-class
+	// property, but only a variable one is BlueprintReadOnly - without this, a graph
+	// node reading the widget compiles as "not blueprint visible".
+	bool bVariableFlagChanged = false;
+	if (Properties->TryGetBoolField(TEXT("is_variable"), BoolVal))
+	{
+		bVariableFlagChanged = (Widget->bIsVariable != BoolVal);
+		Widget->bIsVariable = BoolVal;
+		SetProperties.Add(TEXT("is_variable"));
 	}
 
 	if (Properties->TryGetStringField(TEXT("visibility"), StrVal))
@@ -1272,6 +1401,13 @@ TSharedPtr<FJsonObject> FWidgetEditor::SetWidgetProperty(UWidgetBlueprint* WBP, 
 	}
 
 	WBP->MarkPackageDirty();
+
+	// is_variable changes the generated class layout, so it needs a structural rebuild
+	// rather than the plain dirty flag the visual properties get.
+	if (bVariableFlagChanged)
+	{
+		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(WBP);
+	}
 
 	TSharedPtr<FJsonObject> Result = SuccessResult(
 		FString::Printf(TEXT("Set %d properties on %s: %s"),
@@ -2465,7 +2601,7 @@ TSharedPtr<FJsonObject> FWidgetEditor::InspectAnimation(const FString& AssetPath
 	Result->SetNumberField(TEXT("start_time"), Anim->GetStartTime());
 	Result->SetNumberField(TEXT("end_time"), Anim->GetEndTime());
 
-	UMovieScene* MovieScene = Anim->GetMovieScene();
+	const UMovieScene* MovieScene = Anim->GetMovieScene();
 
 	TArray<TSharedPtr<FJsonValue>> BindingsArray;
 	for (const FWidgetAnimationBinding& Binding : Anim->AnimationBindings)
