@@ -2,7 +2,7 @@
 
 **Give your AI the ability to actually *see inside* your Unreal project.**
 
-A pure C++ plugin that exposes **37 tools** and **200+ operations** over HTTP, giving LLMs read/write access to major editor subsystems. Drop it into any UE 5.7 project and get a `localhost` REST API that works with [Claude Code](https://claude.ai/claude-code), Cursor, Windsurf, or any HTTP client. No Python runtime in the editor. No MCP lock-in. Just HTTP + JSON.
+A C++ Unreal Editor plugin with **45 tools** for inspecting and editing Blueprints, assets, animation, widgets, and levels. Call the local HTTP API from a terminal or connect an MCP client through the included Node.js bridge. Use [the integration notes](docs/integration.md) to see what this fork incorporates and which engine versions were verified.
 
 This is **not** a "prompt-to-game" tool. It won't generate a forest or build you a castle from a sentence. This is a **debugging, analysis, and productivity tool** for developers who are already building something in Unreal and want an AI that can actually help — one that can read their Blueprint graphs, trace their animation state machines, inspect their montage notifies, and understand what their project is doing well enough to be useful.
 
@@ -14,18 +14,18 @@ This is **not** a "prompt-to-game" tool. It won't generate a forest or build you
 
 | Domain | Read | Write |
 |--------|------|-------|
-| **Blueprints** | Walk event graphs, trace exec chains, targeted node queries (find by class/label, get pin data, verify connections), inspect components, variables, defaults, collision | Create Blueprints, add/delete nodes, wire pins, set values, add variables/functions, compile, auto-layout |
+| **Blueprints** | Inspect event and collapsed graphs, trace execution, query pins, inspect components and recursive instanced defaults | Create Blueprints, wire pins, edit nested defaults, add typed custom events and component delegate bindings, compile, auto-layout |
 | **Anim Blueprints** | State machine diagrams (ASCII + JSON), transition rules, condition nodes, linked anim layer interfaces and graphs | Create state machines, add states/transitions, wire transition logic, assign animations, configure blend nodes, manage animation layer interfaces |
 | **Montages** | Full structure — sections, segments, notifies, blend curves, float curve keys | Create montages, add/remove sections, segments, notifies; set blend in/out; add/edit curves |
 | **Blend Spaces** | Axes, samples, interpolation, geometry | Create 1D/2D, add/move/remove samples, configure axes |
 | **Anim Sequences** | Per-frame bone transforms at sampled frames | Adjust bone tracks, resample frame rates, replace skeletons |
-| **PIE Automation** | Start/stop, status, always-on input recording, list past recordings | Input injection, timed replay sequences, deterministic record/replay at 60fps, viewport capture during playback |
+| **PIE Automation** | Status, input recordings, sequence verdicts, scene and runtime measurements | Start/stop play, inject inputs, replay sequences with marks and assertions, collect frame captures and profiler output |
 | **Control Rigs** | Full RigVM graph — nodes, pins, links, hierarchy | Add/remove nodes, link/unlink pins, set defaults, recompile |
 | **IK Retargeters** | Skeleton hierarchies, bind poses, bone comparison | Create rigs/retargeters, add chains, auto-map, batch retarget, diagnose health |
 | **Level & Actors** | List actors by class, search by name, detailed dumps (transform, components, collision) | Spawn, move, rotate, scale, delete, set any property |
 | **Assets** | Metadata, content hashes, dependency trees, reverse references | Import/export FBX, save, duplicate, rename, delete, migrate |
 | **Enhanced Input** | Query actions and mapping contexts | Create actions/contexts, add bindings, triggers, modifiers |
-| **UMG Widgets** | Inspect widget trees, properties, layout slots | Create widgets, add/remove children, set properties |
+| **UMG Widgets** | Inspect widget trees, layout slots, render transforms, and pivots | Add native or project widget classes, expose widgets to graphs, edit render transforms and pivots |
 | **Characters** | List, inspect mesh/animation/components, query movement params | Set movement params, manage data assets and stats tables |
 | **Materials** | Query details | Create instances, set parameters, assign to meshes *(early — lightly tested)* |
 | **Diagnostics** | Output log (filtered, incremental), viewport screenshots, asset previews | Console commands, script execution (C++/Python/console batch) |
@@ -47,7 +47,7 @@ YourProject/
   YourProject.uproject
 ```
 
-Open your `.uproject` in Unreal Editor — it will compile the plugin automatically. (If you have a C++ project, you can also regenerate project files and build from Visual Studio.) The plugin starts an HTTP server on `localhost:3000`.
+Open your `.uproject` in Unreal Editor with your platform's C++ toolchain installed. Build when prompted. For a C++ project, you can also build its Editor target before opening it. The plugin starts an HTTP server on loopback port `3000`.
 
 Verify:
 
@@ -69,8 +69,7 @@ Unreal is too large and complex for an LLM to hold everything it needs in contex
 prep one time init
 ```
 
-The AI uses the plugin tools to explore your project — queries your modules, characters, anim blueprints, blend spaces, skeletons, input actions, content structure — and writes concise domain files to `domains/`. Because the LLM is doing the scanning, it decides what's relevant and keeps the files token-efficient rather than dumping everything. You only need to do this once. It should be noted for large projects this could
-be token expensive, but it is a one time cost designed to save you tokens in the long run.
+The initialization workflow uses the plugin to explore your project and writes concise domain files to `Docs/UnrealClaude/` in a fresh project. Projects that already use `domains/` can refresh those files in place. When you run `prep <domain>`, the workflow checks `Docs/UnrealClaude/<domain>.md` and falls back to `domains/<domain>.md`.
 
 **Then, at the start of every conversation:**
 
@@ -249,15 +248,19 @@ Or with the CLI wrapper:
 bash Scripts/ue-tool.sh --port 3001 call asset_search '{"search_term":"Hero"}'
 ```
 
+The API accepts native clients over loopback and expects `Content-Type: application/json` on requests with a JSON body. Use the CLI or stdio MCP bridge to connect an assistant. The editor retains its script execution confirmation.
+
 ### MCP Bridge (Optional)
 
 For MCP-native clients (Claude Desktop, etc.), a Node.js bridge is included:
 
 ```bash
 cd Plugin/UELLMToolkit/Resources/mcp-bridge
-npm install
+npm ci
 node index.js
 ```
+
+Set `UNREAL_MCP_URL=http://127.0.0.1:3001` in the client's MCP configuration when using a custom port. See [the bridge setup](Plugin/UELLMToolkit/Resources/mcp-bridge/README.md) for configuration.
 
 ### Build Script — `build.sh`
 
@@ -300,6 +303,7 @@ Use `bash Scripts/ue-tool.sh help <tool_name>` for full parameter docs. Quick in
 | Input | `enhanced_input` |
 | UI / Widgets | `widget_editor` |
 | Diagnostics | `capture_viewport`, `get_output_log`, `run_console_command`, `gameplay_debug` |
+| Performance | `unreal_scene_performance`, `runtime_profiler` |
 | Scripting | `execute_script`, `cleanup_scripts`, `get_script_history` |
 | Async | `task_submit`, `task_status`, `task_result`, `task_list`, `task_cancel` |
 
@@ -336,16 +340,13 @@ If you need something that isn't covered, see [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## Requirements
 
-- Unreal Engine 5.7
-- Windows (Win64) or Linux
-- Python 3.x (for CLI wrapper output formatting — optional)
-- Node.js 18+ (for MCP bridge — optional)
+- Unreal Engine with its matching C++ toolchain. This revision was built on UE 5.7.4 for Windows.
+- Bash and Python 3 for the shell helper. On Windows, use Git Bash.
+- Node.js 18 or later for the optional MCP bridge. Use a maintained Node LTS release for new installs.
 
 ### Version Support
 
-This plugin is built and tested against **UE 5.7 only**. Unreal's internal APIs (Blueprint graph structures, animation node types, asset import pipeline, etc.) change between engine versions. Older versions like 5.5 or 5.6 will likely have compile errors or runtime failures — we don't test against them and can't guarantee anything works.
-
-If you're on an older version and want to try porting, the tool pattern itself is straightforward — it's the UE API calls inside each tool that would need updating. PRs for version compatibility are welcome.
+The source retains UE 5.6 compatibility guards and incorporates contributions for UE 5.8, the UE 5.9 preview, and macOS. Those targets and Linux need their own build and runtime validation. See [the validation matrix](docs/integration.md#validation).
 
 ## License
 

@@ -14,6 +14,9 @@
 #include "Dom/JsonObject.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Misc/PackageName.h"
+#include "Misc/ScopeExit.h"
+#include "Curves/CurveFloat.h"
+#include "UObject/Package.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -525,130 +528,57 @@ bool FMCPTool_Asset_ListAssetsFolderPathFiltering::RunTest(const FString& Parame
 {
 	FMCPToolRegistry Registry;
 	IMCPTool* Tool = Registry.FindTool(TEXT("asset"));
-	TestNotNull("Tool should exist", Tool);
-	if (!Tool) return false;
-
-	// folder_path is the canonical parameter and must actually narrow the result set.
-	//
-	// Asserting only that results start with /Game would be vacuous: the regression this
-	// pins (folder_path silently ignored) FALLS BACK to /Game, so such a test passes just
-	// as happily when the parameter does nothing. So discover a real sub-folder from the
-	// project's own content and assert every result sits under it. Derived at runtime
-	// rather than hardcoded because this plugin ships to more than one project.
+	if (!TestNotNull(TEXT("Asset tool"), Tool))
 	{
-		FString SubFolder;
-		{
-			TSharedRef<FJsonObject> SeedParams = MakeShared<FJsonObject>();
-			SeedParams->SetStringField(TEXT("operation"), TEXT("list_assets"));
-			SeedParams->SetStringField(TEXT("folder_path"), TEXT("/Game"));
-			SeedParams->SetBoolField(TEXT("recursive"), true);
-			SeedParams->SetNumberField(TEXT("limit"), 50);
-
-			FMCPToolResult SeedResult = Tool->Execute(SeedParams);
-			TestTrue("list_assets with folder_path should succeed", SeedResult.bSuccess);
-
-			const TArray<TSharedPtr<FJsonValue>>* SeedAssets = nullptr;
-			if (SeedResult.Data.IsValid() && SeedResult.Data->TryGetArrayField(TEXT("assets"), SeedAssets))
-			{
-				for (const TSharedPtr<FJsonValue>& AssetVal : *SeedAssets)
-				{
-					const TSharedPtr<FJsonObject> AssetObj = AssetVal->AsObject();
-					if (!AssetObj.IsValid())
-					{
-						continue;
-					}
-
-					// Package is /Game/A/B/Asset; its long package path is /Game/A/B.
-					const FString Candidate = FPackageName::GetLongPackagePath(
-						AssetObj->GetStringField(TEXT("package")));
-
-					// Anything deeper than /Game itself will do.
-					if (Candidate.StartsWith(TEXT("/Game/")))
-					{
-						SubFolder = Candidate;
-						break;
-					}
-				}
-			}
-		}
-
-		// A project with no sub-folders at all cannot exercise the filter; skip rather
-		// than assert, so this stays meaningful in whichever project it runs.
-		if (SubFolder.IsEmpty())
-		{
-			AddInfo(TEXT("No sub-folder found under /Game — skipping the narrowing check."));
-		}
-		else
-		{
-			TSharedRef<FJsonObject> Params = MakeShared<FJsonObject>();
-			Params->SetStringField(TEXT("operation"), TEXT("list_assets"));
-			Params->SetStringField(TEXT("folder_path"), SubFolder);
-			Params->SetBoolField(TEXT("recursive"), true);
-			Params->SetNumberField(TEXT("limit"), 50);
-
-			FMCPToolResult Result = Tool->Execute(Params);
-			TestTrue("list_assets on a sub-folder should succeed", Result.bSuccess);
-
-			if (Result.Data.IsValid())
-			{
-				const TArray<TSharedPtr<FJsonValue>>* Assets = nullptr;
-				if (Result.Data->TryGetArrayField(TEXT("assets"), Assets))
-				{
-					TestTrue(
-						*FString::Printf(TEXT("Sub-folder '%s' should contain at least one asset"), *SubFolder),
-						Assets->Num() > 0);
-
-					for (const TSharedPtr<FJsonValue>& AssetVal : *Assets)
-					{
-						const TSharedPtr<FJsonObject> AssetObj = AssetVal->AsObject();
-						if (AssetObj.IsValid())
-						{
-							const FString Path = AssetObj->GetStringField(TEXT("path"));
-							TestTrue(
-								*FString::Printf(TEXT("Asset path '%s' should sit under '%s'"), *Path, *SubFolder),
-								Path.StartsWith(SubFolder));
-						}
-					}
-				}
-			}
-		}
+		return false;
 	}
 
-	// 'directory' is a deprecated alias and must still resolve when folder_path is absent
+	const FString Root = TEXT("/Game/UELLMToolkitTests/") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	UPackage* SelectedPackage = CreatePackage(*(Root / TEXT("Selected/Fixture")));
+	UPackage* OtherPackage = CreatePackage(*(Root / TEXT("Other/Fixture")));
+	UCurveFloat* Selected = NewObject<UCurveFloat>(SelectedPackage, TEXT("Fixture"), RF_Public | RF_Standalone);
+	UCurveFloat* Other = NewObject<UCurveFloat>(OtherPackage, TEXT("Fixture"), RF_Public | RF_Standalone);
+	FAssetRegistryModule::AssetCreated(Selected);
+	FAssetRegistryModule::AssetCreated(Other);
+	ON_SCOPE_EXIT
+	{
+		FAssetRegistryModule::AssetDeleted(Selected);
+		FAssetRegistryModule::AssetDeleted(Other);
+		Selected->ClearFlags(RF_Public | RF_Standalone);
+		Other->ClearFlags(RF_Public | RF_Standalone);
+		SelectedPackage->SetDirtyFlag(false);
+		OtherPackage->SetDirtyFlag(false);
+	};
+
+	auto ListAssets = [this, Tool](const TCHAR* Parameter, const FString& Folder)
 	{
 		TSharedRef<FJsonObject> Params = MakeShared<FJsonObject>();
 		Params->SetStringField(TEXT("operation"), TEXT("list_assets"));
-		Params->SetStringField(TEXT("directory"), TEXT("/Game"));
+		Params->SetStringField(Parameter, Folder);
 		Params->SetBoolField(TEXT("recursive"), true);
 		Params->SetNumberField(TEXT("limit"), 50);
+		const FMCPToolResult Result = Tool->Execute(Params);
+		TestTrue(TEXT("List assets succeeded"), Result.bSuccess);
+		return Result.Data;
+	};
 
-		FMCPToolResult Result = Tool->Execute(Params);
-		TestTrue("list_assets with deprecated 'directory' alias should succeed", Result.bSuccess);
-
-		if (Result.Data.IsValid())
-		{
-			FString ResolvedFolder;
-			TestTrue("Result should carry resolved folder_path",
-				Result.Data->TryGetStringField(TEXT("folder_path"), ResolvedFolder));
-			TestEqual("directory alias should resolve to /Game", ResolvedFolder, FString(TEXT("/Game")));
-		}
+	const TSharedPtr<FJsonObject> RootResult = ListAssets(TEXT("directory"), Root);
+	if (TestTrue(TEXT("Deprecated alias returns data"), RootResult.IsValid()))
+	{
+		TestEqual(TEXT("Deprecated alias resolves the root"), RootResult->GetStringField(TEXT("folder_path")), Root);
+		TestEqual(TEXT("Recursive root lists both fixtures"), RootResult->GetIntegerField(TEXT("total_found")), 2);
 	}
 
-	// A trailing slash must not defeat the exact-match GetAssetsByPath lookup
+	const FString Folder = Root / TEXT("Selected");
+	const TSharedPtr<FJsonObject> FolderResult = ListAssets(TEXT("folder_path"), Folder + TEXT("/"));
+	if (TestTrue(TEXT("Trailing-slash folder returns data"), FolderResult.IsValid()))
 	{
-		TSharedRef<FJsonObject> Params = MakeShared<FJsonObject>();
-		Params->SetStringField(TEXT("operation"), TEXT("list_assets"));
-		Params->SetStringField(TEXT("folder_path"), TEXT("/Game/"));
-		Params->SetBoolField(TEXT("recursive"), true);
-		Params->SetNumberField(TEXT("limit"), 50);
-
-		FMCPToolResult Result = Tool->Execute(Params);
-		TestTrue("list_assets with trailing slash should succeed", Result.bSuccess);
-
-		if (Result.Data.IsValid())
+		TestEqual(TEXT("Trailing slash is normalized"), FolderResult->GetStringField(TEXT("folder_path")), Folder);
+		TestEqual(TEXT("Folder excludes the sibling fixture"), FolderResult->GetIntegerField(TEXT("total_found")), 1);
+		const TArray<TSharedPtr<FJsonValue>>* Assets = nullptr;
+		if (FolderResult->TryGetArrayField(TEXT("assets"), Assets) && Assets->Num() == 1)
 		{
-			int32 TotalFound = Result.Data->GetIntegerField(TEXT("total_found"));
-			TestTrue("Trailing-slash folder_path should still find assets under /Game", TotalFound > 0);
+			TestEqual(TEXT("Result is the selected fixture"), (*Assets)[0]->AsObject()->GetStringField(TEXT("path")), Selected->GetPathName());
 		}
 	}
 

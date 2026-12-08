@@ -66,17 +66,17 @@ bool FToolBaseLogic_EmptyOpPassThrough::RunTest(const FString& Parameters)
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-	FToolBaseLogic_AliasCaseSensitive,
-	"UnrealClaude.ToolBaseLogic.AliasCaseSensitive",
+	FToolBaseLogic_AliasCaseInsensitive,
+	"UnrealClaude.ToolBaseLogic.AliasCaseInsensitive",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
 )
 
-bool FToolBaseLogic_AliasCaseSensitive::RunTest(const FString& Parameters)
+bool FToolBaseLogic_AliasCaseInsensitive::RunTest(const FString& Parameters)
 {
 	TMap<FString, FString> Aliases;
 	Aliases.Add(TEXT("info"), TEXT("get_info"));
 	FString Result = FMCPToolBaseTestAccess::ResolveOperationAlias(TEXT("INFO"), Aliases);
-	TestEqual("Case mismatch passes through", Result, TEXT("INFO"));
+	TestEqual("Alias resolves independent of case", Result, TEXT("get_info"));
 	return true;
 }
 
