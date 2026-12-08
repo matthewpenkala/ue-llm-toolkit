@@ -15,31 +15,44 @@ export const log = {
   debug: (msg, data) => process.env.DEBUG && console.error(`[DEBUG] ${msg}`, data ? JSON.stringify(data) : ""),
 };
 
-/**
- * Fetch with a deadline that also applies while reading the response body.
- * @param {string} url - URL to fetch
- * @param {object} options - fetch options
- * @param {number} timeoutMs - timeout in milliseconds
- */
-export async function fetchWithTimeout(url, options = {}, timeoutMs = 30000) {
-  return fetch(url, { ...options, redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
-}
-
 export class EditorChangedError extends Error {
   constructor() {
     super("The verified Unreal Editor process changed. Check unreal_status before making another call.");
   }
 }
 
-async function fetchEditorRequest(url, options, timeoutMs, editorPid) {
-  if (editorPid === undefined) return fetchWithTimeout(url, options, timeoutMs);
-  const headers = { ...options.headers, "X-UE-Editor-Pid": String(editorPid) };
-  const response = await fetchWithTimeout(url, { ...options, headers }, timeoutMs);
-  if (response.status === 409) {
-    await response.body?.cancel();
-    throw new EditorChangedError();
+async function fetchEditorRequest(url, options, timeoutMs, editorPid, readBody = () => true) {
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 2147483647) {
+    throw new RangeError("Invalid editor HTTP timeout");
   }
-  return response;
+  const headers = { ...options.headers };
+  if (editorPid !== undefined) headers["X-UE-Editor-Pid"] = String(editorPid);
+  const controller = new AbortController();
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new DOMException(`Editor HTTP request exceeded ${timeoutMs}ms`, "TimeoutError");
+      reject(error);
+      controller.abort(error);
+    }, timeoutMs);
+  });
+  const request = async () => {
+    const response = await fetch(url, { ...options, headers, redirect: "error", signal: controller.signal });
+    if (editorPid !== undefined && response.status === 409) {
+      await response.body?.cancel();
+      throw new EditorChangedError();
+    }
+    const result = { ok: response.ok, status: response.status, statusText: response.statusText };
+    if (readBody(response)) result.data = await response.json();
+    else await response.body?.cancel();
+    return result;
+  };
+  try {
+    // Stop waiting even if the transport delays aborting a stalled body read.
+    return await Promise.race([request(), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -49,11 +62,11 @@ async function fetchEditorRequest(url, options, timeoutMs, editorPid) {
  */
 export async function fetchUnrealTools(baseUrl, timeoutMs, editorPid) {
   try {
-    const response = await fetchEditorRequest(`${baseUrl}/mcp/tools`, {}, timeoutMs, editorPid);
+    const response = await fetchEditorRequest(`${baseUrl}/mcp/tools`, {}, timeoutMs, editorPid, (response) => response.ok);
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}: ${response.statusText}`);
     }
-    const data = await response.json();
+    const { data } = response;
     if (!Array.isArray(data?.tools)) throw new Error("Expected an editor tool catalog");
     return data.tools;
   } catch (error) {
@@ -85,7 +98,7 @@ export async function executeUnrealTool(baseUrl, timeoutMs, toolName, args, edit
       body: JSON.stringify(args || {}),
     }, timeoutMs, editorPid);
 
-    const data = await response.json();
+    const { data } = response;
     log.debug("Tool executed", { tool: toolName, success: data.success });
     return data;
   } catch (error) {
@@ -108,9 +121,9 @@ export async function executeUnrealTool(baseUrl, timeoutMs, toolName, args, edit
  */
 export async function checkUnrealConnection(baseUrl, timeoutMs) {
   try {
-    const response = await fetchWithTimeout(`${baseUrl}/mcp/status`, {}, timeoutMs);
+    const response = await fetchEditorRequest(`${baseUrl}/mcp/status`, {}, timeoutMs, undefined, (response) => response.ok);
     if (response.ok) {
-      const data = await response.json();
+      const { data } = response;
       if (data?.status !== "running") return { connected: false, reason: "Endpoint did not report a running toolkit" };
       return { ...data, connected: true };
     }
@@ -201,7 +214,7 @@ export async function recoverUnrealTask(baseUrl, timeoutMs, receipt, editorPid) 
   const fail = (message) => ({ success: false, message, task: receipt });
   try {
     const statusResponse = await fetchTask(baseUrl, "task_status", timeoutMs, taskId, editorPid);
-    const report = await statusResponse.json();
+    const report = statusResponse.data;
     if (!statusResponse.ok || report?.success !== true) {
       return fail(`The editor could not read the recorded task: ${report?.message || `HTTP ${statusResponse.status}`}. It may have expired.`);
     }
@@ -215,7 +228,7 @@ export async function recoverUnrealTask(baseUrl, timeoutMs, receipt, editorPid) 
     if (!TERMINAL_TASK_STATES.has(task.status)) return fail("The editor returned an unknown task status.");
 
     const resultResponse = await fetchTask(baseUrl, "task_result", timeoutMs, taskId, editorPid);
-    const result = await resultResponse.json();
+    const result = resultResponse.data;
     // The editor uses HTTP 400 for valid terminal failures as well as missing results.
     const resultHttpStatus = resultResponse.ok || (resultResponse.status === 400 && result?.success === false);
     const normalized = resultHttpStatus && normalizeTaskResult(result, taskId, toolName, task.status);
@@ -274,13 +287,12 @@ export async function executeUnrealToolAsync(baseUrl, timeoutMs, toolName, args,
         params: args || {},
         timeout_ms: asyncTimeoutMs,
       }),
-    }, Math.min(timeoutMs, submitBudget), editorPid);
+    }, Math.min(timeoutMs, submitBudget), editorPid, (response) => response.status !== 404);
 
     if (submitResponse.status === 404) {
-      await submitResponse.body?.cancel();
       return executeLegacy();
     }
-    const submitData = await submitResponse.json();
+    const submitData = submitResponse.data;
     if (submitResponse.status === 400 && submitData?.message === "Tool 'task_submit' not found") {
       return executeLegacy();
     }
@@ -311,7 +323,7 @@ export async function executeUnrealToolAsync(baseUrl, timeoutMs, toolName, args,
     let taskStatus;
     try {
       const statusResponse = await fetchTask(baseUrl, "task_status", Math.min(timeoutMs, remaining), taskId, editorPid);
-      statusData = await statusResponse.json();
+      statusData = statusResponse.data;
       if (statusResponse.status === 400 && statusData?.success === false) {
         return trackingFailed(`Could not track task ${taskId}: ${statusData.message || statusData.error || "invalid task status"}`);
       }
@@ -338,7 +350,7 @@ export async function executeUnrealToolAsync(baseUrl, timeoutMs, toolName, args,
       if (resultBudget <= 0) break;
       try {
         const resultResponse = await fetchTask(baseUrl, "task_result", Math.min(timeoutMs, resultBudget), taskId, editorPid);
-        const resultData = await resultResponse.json();
+        const resultData = resultResponse.data;
         if (typeof resultData?.success !== "boolean") {
           throw new Error(`Invalid task result response (HTTP ${resultResponse.status})`);
         }

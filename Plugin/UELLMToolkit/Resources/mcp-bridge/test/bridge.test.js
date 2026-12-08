@@ -647,6 +647,26 @@ test("the overall deadline also limits retrieval of a completed task", { timeout
   assert.deepEqual(requests, ["/mcp/tool/task_submit", "/mcp/tool/task_status", "/mcp/tool/task_result"]);
 });
 
+test("the deadline settles even when a transport does not reject its body read on abort", { timeout: 3500 }, async (t) => {
+  let resultSignal;
+  t.mock.method(globalThis, "fetch", async (url, { signal }) => {
+    if (url.endsWith("task_result")) {
+      resultSignal = signal;
+      return { ok: true, status: 200, json: () => new Promise(() => {}) };
+    }
+    const data = url.endsWith("task_submit") ? { task_id: "test-task" } : { status: "completed" };
+    return { ok: true, status: 200, json: async () => ({ success: true, data }) };
+  });
+  const result = await executeUnrealToolAsync("http://127.0.0.1:1", 5000, "asset_search", {}, {
+    asyncTimeoutMs: 150,
+    pollIntervalMs: 1,
+  });
+  assert.equal(result.success, false);
+  assert.match(result.message, /completed but failed to retrieve result/);
+  assert.equal(result.task.task_id, "test-task");
+  assert.equal(resultSignal.aborted, true);
+});
+
 test("native timed_out is terminal and only increasing progress is emitted", { timeout: 3000 }, async (t) => {
   let statusCount = 0;
   let resultCount = 0;
