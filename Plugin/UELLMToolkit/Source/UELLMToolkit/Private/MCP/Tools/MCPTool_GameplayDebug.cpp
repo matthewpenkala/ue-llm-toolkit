@@ -579,6 +579,7 @@ FMCPToolResult FMCPTool_GameplayDebug::ExecuteSequenceStatus(const TSharedRef<FJ
 	{
 	case EPIESequenceState::Idle: StateStr = TEXT("idle"); break;
 	case EPIESequenceState::WaitingForPIE: StateStr = TEXT("waiting_for_pie"); break;
+	case EPIESequenceState::Settling: StateStr = TEXT("settling"); break;
 	case EPIESequenceState::Running: StateStr = TEXT("running"); break;
 	case EPIESequenceState::Completed: StateStr = TEXT("completed"); break;
 	case EPIESequenceState::Failed: StateStr = TEXT("failed"); break;

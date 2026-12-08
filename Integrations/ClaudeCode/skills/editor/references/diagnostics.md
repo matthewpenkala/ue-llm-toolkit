@@ -14,10 +14,10 @@ Call `asset_audit` with a specific package or bounded folder scope. Example fold
 
 Use `blueprint_query` to inspect a scoped Blueprint when context is needed. Call `blueprint_diagnostics` with explicit paths, such as `{"asset_paths":["/Game/Blueprints/BP_Player"],"max_messages_per_asset":10}`.
 
-A completed call can report `data.pass: false`. Read each asset's outcome, warnings and errors, and graph or node identifiers when available. Compilation may change in-memory editor state. The diagnostics call disables autosave. Report truncated diagnostics and inspect the affected graph before proposing further changes.
+A completed call can report `data.pass: false`. Read each asset's outcome, warnings and errors, and graph or node identifiers when available. Compilation may change in-memory editor state. The tool disables autosave and declines compilation during active PIE. Report truncated diagnostics and inspect the affected graph before proposing further changes.
 
 ## Verify a PIE result
 
-Check `gameplay_debug` with `{"operation":"pie_status"}` before starting a sequence. Establish what the test is intended to prove and confirm its level and inputs. For an authorized test, use `run_sequence` with a bounded step list, a finite `max_duration_ms`, and explicit assertions where applicable. Only start it against the intended idle editor session. A queued or started response confirms scheduling. Poll `sequence_status` for `completed` or `failed`, then verify `data.verdict`, the assertion results, and the `manifest_path` returned when the sequence started. Preserve `unverified` for a run without assertions.
+Check `gameplay_debug` with `{"operation":"pie_status"}` before starting a sequence. Establish what the test is intended to prove and confirm its level and inputs. For an authorized test, use `run_sequence` with a bounded step list, a finite `max_duration_ms`, a fresh `output_dir`, and explicit assertions where applicable. Only start it against the intended idle editor session. A queued or started response confirms scheduling. Poll `sequence_status` for `completed` or `failed`, then verify `data.verdict`, the assertion results, and the new file at the returned `manifest_path`. Preserve `unverified` for a run without assertions. A missing or unreadable manifest makes the artifact evidence incomplete, even if the editor reports a terminal result.
 
 Report any assertion failures or missing artifacts. Stop only PIE sessions created for the current task.

@@ -1427,9 +1427,14 @@ void FPIESequenceRunner::WriteManifest()
 	FJsonSerializer::Serialize(Manifest.ToSharedRef(), Writer);
 
 	FString ManifestPath = OutputDir / TEXT("manifest.json");
-	FFileHelper::SaveStringToFile(ManifestJson, *ManifestPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
-
-	UE_LOG(LogUnrealClaude, Log, TEXT("PIESequenceRunner: Wrote manifest to %s"), *ManifestPath);
+	if (FFileHelper::SaveStringToFile(ManifestJson, *ManifestPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+	{
+		UE_LOG(LogUnrealClaude, Log, TEXT("PIESequenceRunner: Wrote manifest to %s"), *ManifestPath);
+	}
+	else
+	{
+		UE_LOG(LogUnrealClaude, Warning, TEXT("PIESequenceRunner: Failed to write manifest to %s"), *ManifestPath);
+	}
 }
 
 void FPIESequenceRunner::StopAllHolds()

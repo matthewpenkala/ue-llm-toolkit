@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { executeUnrealToolAsync } from "../lib.js";
+import { createCallQueue, loadExpectedProject, verifyEditorTarget } from "../editor-target.js";
 
 async function serve(t, handler) {
   const server = createServer(handler);
@@ -298,6 +299,24 @@ test("a verified PID covers queue phases and process changes stop without replay
   ]);
 });
 
+test("project binding distinguishes separate files from case aliases", async (t) => {
+  const [projectFile] = await projectFixture(t);
+  const reportedProject = projectFile.replace("Selected Project.uproject", "selected project.uproject");
+  let separateFile = true;
+  try {
+    await writeFile(reportedProject, "{}", { flag: "wx" });
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    separateFile = false;
+  }
+
+  const expected = await loadExpectedProject(projectFile, "http://127.0.0.1:3000");
+  const status = { connected: true, projectFile: reportedProject, processId: 4321, capabilities: { editorPidBinding: true } };
+  const target = await verifyEditorTarget(status, expected);
+  if (separateFile || process.platform !== "win32") assert.match(target.error, /different project/);
+  else assert.equal(target.editorPid, 4321);
+});
+
 test("a restarted editor invalidates the full-mode catalog and pins direct calls", { timeout: 8000 }, async (t) => {
   const [projectFile] = await projectFixture(t);
   let processId = 4321;
@@ -364,6 +383,28 @@ test("serialized calls wait for completion and skip canceled queued work", { tim
   const results = await Promise.all([first, last]);
   assert.deepEqual(results.map(({ structuredContent }) => structuredContent.message), ["first", "last"]);
   assert.deepEqual(calls, ["first", "last"]);
+});
+
+test("cancelling queued calls makes capacity available while the active call runs", async (t) => {
+  const enqueue = createCallQueue(true);
+  const released = deferred();
+  t.after(() => released.resolve());
+  const first = enqueue(() => released.promise);
+  const controllers = Array.from({ length: 31 }, () => new AbortController());
+  const pending = controllers.map(({ signal }) => assert.rejects(enqueue(() => {
+    assert.fail("cancelled work must never start");
+  }, signal), { name: "AbortError" }));
+  assert.equal(enqueue(() => assert.fail("the queue is full")), null);
+
+  for (const controller of controllers) controller.abort();
+  let replacementStarted = false;
+  const replacement = enqueue(() => { replacementStarted = true; });
+  assert.ok(replacement, "cancelled calls immediately free waiting slots");
+  await Promise.all(pending);
+  assert.equal(replacementStarted, false);
+  released.resolve();
+  await Promise.all([first, replacement]);
+  assert.equal(replacementStarted, true);
 });
 
 test("an incomplete submission response times out without replaying the mutation", { timeout: 4000 }, async (t) => {

@@ -1,6 +1,6 @@
 # Fork integration
 
-UE LLM Toolkit 1.2 combines the six forks shown in the original comparison with the MIT-licensed upstream. The integration preserves original Git history and source attribution where changes can be applied cleanly. Overlapping patches share one implementation.
+UE LLM Toolkit 1.2 builds on the MIT-licensed upstream with selected changes from all six forks in the original comparison. It retains upstream Git ancestry and records fork contributions through cherry-picks and attributed adaptations. The fork tips below record the reviewed source snapshots. Overlapping patches share one implementation.
 
 See [research and verification](engineering-research.md) for the external work and checks that informed 1.3.
 
@@ -9,13 +9,16 @@ See [research and verification](engineering-research.md) for the external work a
 | Source | Integrated changes |
 |---|---|
 | [ColtonWilley at `9f6a0f7`](https://github.com/ColtonWilley/ue-llm-toolkit/commit/9f6a0f7930db4751d915b8f6f1a87e809895791e) | Base plugin, HTTP API, and the UE 5.6 compatibility guards. |
-| [EvoPulseGaming docs branch at `50a4b5f`](https://github.com/EvoPulseGaming/ue-llm-toolkit/commit/50a4b5f) | Project-generated domain docs under `Docs/UnrealClaude/`, with discovery and refresh support for the older `domains/` layout. Its Blueprint implementation shares ancestry with oxelverse's and is represented by the newer branch. |
+| [EvoPulseGaming docs branch at `50a4b5f`](https://github.com/EvoPulseGaming/ue-llm-toolkit/commit/50a4b5f) | Project-generated domain docs under `Docs/UnrealClaude/`, with discovery and refresh support for the older `domains/` layout. Three Blueprint patches match patches in the oxelverse branch and are represented by that branch's implementation. |
 | [GitSpens at `640bd1f`](https://github.com/GitSpens/ue-llm-toolkit/commit/640bd1f) | Scene analysis and PIE performance sampling. The integrated profiler supports explicit stop, bounded sampling, and per-session reports. Scene rankings and viewport correlations are estimates. |
 | [grantbolton at `97480ca`](https://github.com/grantbolton/ue-llm-toolkit/commit/97480ca) | Graph inspection and editing, including typed custom events, component getters and bound events, connection checks, and execution tracing. |
 | [innerdaze at `ce28589`](https://github.com/innerdaze/ue-llm-toolkit/commit/ce28589) | PIE marks, assertions and verdicts, safer package rename and folder filtering, widget class lookup, and structured warnings for ignored request fields. |
 | [oxelverse-stack Blueprint review at `5690f6f`](https://github.com/oxelverse-stack/ue-llm-toolkit/commit/5690f6f) and [UE 5.8 at `5bd8700`](https://github.com/oxelverse-stack/ue-llm-toolkit/commit/5bd8700) | Recursive Blueprint default inspection with bounded output, nested edits, and shared UE 5.8 JSON, RigVM, and retarget compatibility. |
 | [reality-adventures-as UE 5.9 preview at `5b4889f`](https://github.com/reality-adventures-as/ue-llm-toolkit/commit/5b4889f) and [widget transforms at `6c544f2`](https://github.com/reality-adventures-as/ue-llm-toolkit/commit/6c544f2) | macOS editor discovery and clipboard support, UE 5.8 and 5.9 preview compile fixes, commandlet startup behavior, CLI save reporting, collapsed-graph and component lookup, and UMG render transformation. |
-| [Getty descriptor PR](https://github.com/ColtonWilley/ue-llm-toolkit/pull/14) and [sbrandler2008 macOS branch](https://github.com/sbrandler2008/ue-llm-toolkit/tree/mac-support) | Source builds use the project engine instead of prompting for a hard-pinned engine version. The descriptor declares Interchange and Mesh Modeling Toolset dependencies. |
+| [Getty descriptor PR](https://github.com/ColtonWilley/ue-llm-toolkit/pull/14) | Removed the hard-pinned engine version so source builds can use the project engine. |
+| [sbrandler2008 macOS change at `8bbd048`](https://github.com/sbrandler2008/ue-llm-toolkit/commit/8bbd048606d2b28583621bc3cc1bc358762ec6b2) | Supplied macOS descriptor and Interchange dependency changes. |
+
+The fork declared its Mesh Modeling Toolset dependency as a separate integration fix. [Integrated dependency change](https://github.com/matthewpenkala/ue-llm-toolkit/commit/d270078)
 
 The editor retains confirmation for script execution. The repository carries portable plugin code and documentation. Project-specific vendoring, automatic creation of project instruction files, and innerdaze's experimental generic Epic toolset adapter were excluded. For Epic's separate experimental MCP implementation, see the [UE 5.8 release announcement](https://www.unrealengine.com/news/unreal-engine-5-8-is-now-available).
 

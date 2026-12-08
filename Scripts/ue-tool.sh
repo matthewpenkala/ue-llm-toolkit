@@ -171,9 +171,6 @@ project_editor_pid() {
     pid=$("$py" -c '
 import json, os, sys
 
-def canonical(path):
-    return os.path.normcase(os.path.realpath(path))
-
 try:
     data = json.load(sys.stdin.buffer)
     if not isinstance(data, dict):
@@ -181,20 +178,23 @@ try:
     actual = data.get("projectDirectory")
     if not isinstance(actual, str) or not os.path.isabs(actual):
         raise ValueError("Expected an absolute project directory")
-    current_directory = canonical(actual)
-    expected_file = canonical(sys.argv[1])
-    expected_directory = canonical(os.path.dirname(sys.argv[1]))
+    expected = sys.argv[1]
     reported_file = data.get("projectFile")
-    if reported_file is not None:
+    if reported_file is None:
+        # Older Toolkit status only supplies a directory.
+        reported_directory = os.path.normcase(os.path.realpath(actual))
+        expected_directory = os.path.normcase(os.path.realpath(os.path.dirname(expected)))
+        matches_project = reported_directory == expected_directory
+    else:
         if not isinstance(reported_file, str) or not os.path.isabs(reported_file):
             raise ValueError("Expected an absolute project file")
-        reported_file = canonical(reported_file)
+        # Resolve filesystem aliases without folding distinct names on case-sensitive volumes.
+        matches_project = os.path.realpath(reported_file) == os.path.realpath(expected)
 except (ValueError, OSError):
     sys.exit("[ERROR] Invalid toolkit status response. Cannot verify the editor project.")
 
 if data.get("status") != "running":
     sys.exit("[ERROR] The toolkit endpoint did not report a running editor.")
-matches_project = reported_file == expected_file if reported_file is not None else current_directory == expected_directory
 if not matches_project:
     sys.exit("[ERROR] The toolkit endpoint belongs to a different project.")
 pid = data.get("processId")

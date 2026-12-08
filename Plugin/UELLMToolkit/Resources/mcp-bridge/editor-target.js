@@ -1,11 +1,6 @@
 import { realpath, stat } from "node:fs/promises";
 import { extname, isAbsolute, resolve } from "node:path";
 
-function normalizedPath(value) {
-  const path = resolve(value);
-  return process.platform === "win32" ? path.toLowerCase() : path;
-}
-
 export async function loadExpectedProject(projectFile, editorUrl) {
   if (projectFile === undefined) return null;
   if (!isAbsolute(projectFile) || extname(projectFile).toLowerCase() !== ".uproject") {
@@ -21,11 +16,10 @@ export async function loadExpectedProject(projectFile, editorUrl) {
   if (!(await stat(physicalPath)).isFile()) {
     throw new Error("MCP_EXPECTED_PROJECT_FILE must point to a file.");
   }
-  // Accept either spelling of the locally configured path without opening paths supplied by the editor.
-  return { file: physicalPath, paths: new Set([normalizedPath(projectFile), normalizedPath(physicalPath)]) };
+  return { file: physicalPath, paths: new Set([resolve(projectFile), resolve(physicalPath)]) };
 }
 
-export function verifyEditorTarget(status, project) {
+export async function verifyEditorTarget(status, project) {
   if (project === null) return {};
   if (!status.connected) {
     return { error: `Unreal Editor is disconnected: ${status.reason || "toolkit status unavailable"}.` };
@@ -35,26 +29,50 @@ export function verifyEditorTarget(status, project) {
     || !Number.isSafeInteger(status.processId) || status.processId < 2 || status.processId > 4294967295) {
     return { error: "Editor status does not support project binding. Use a current toolkit plugin on this port." };
   }
-  if (!project.paths.has(normalizedPath(status.projectFile))) {
-    return { error: `The editor is running a different project. Expected '${project.file}', received '${status.projectFile}'.` };
+  const reportedPath = resolve(status.projectFile);
+  if (project.paths.has(reportedPath)) return { editorPid: status.processId };
+  if (process.platform === "win32"
+    && [...project.paths].some((path) => path.toLowerCase() === reportedPath.toLowerCase())) {
+    // Windows supports both case-sensitive directories and case-insensitive aliases.
+    // Resolve only case variants of the configured path, then compare canonical names exactly.
+    const physicalPath = await realpath(reportedPath).catch(() => null);
+    if (physicalPath === project.file) return { editorPid: status.processId };
   }
-  return { editorPid: status.processId };
+  return { error: `The editor is running a different project. Expected '${project.file}', received '${status.projectFile}'.` };
 }
 
 export function createCallQueue(serialize) {
-  let tail = Promise.resolve();
-  let pending = 0;
+  const waiting = [];
+  let active = false;
   return (operation, signal) => {
-    const start = () => {
-      signal?.throwIfAborted();
-      return operation();
-    };
-    if (!serialize) return start();
-    if (pending >= 32) return null;
+    signal?.throwIfAborted();
+    if (!serialize) return operation();
+    if (waiting.length >= 31) return null;
 
-    pending++;
-    const result = tail.then(start).finally(() => { pending--; });
-    tail = result.catch(() => {});
-    return result;
+    return new Promise((resolve, reject) => {
+      const cancel = () => {
+        waiting.splice(waiting.indexOf(start), 1);
+        reject(signal.reason);
+      };
+      const start = async () => {
+        signal?.removeEventListener("abort", cancel);
+        active = true;
+        try {
+          signal?.throwIfAborted();
+          resolve(await operation());
+        } catch (error) {
+          reject(error);
+        } finally {
+          active = false;
+          waiting.shift()?.();
+        }
+      };
+      if (active) {
+        waiting.push(start);
+        signal?.addEventListener("abort", cancel, { once: true });
+      } else {
+        start();
+      }
+    });
   };
 }

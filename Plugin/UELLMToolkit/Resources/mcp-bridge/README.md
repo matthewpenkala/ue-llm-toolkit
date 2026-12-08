@@ -10,12 +10,13 @@ From the `Resources/mcp-bridge` directory inside the plugin, use Node.js 20 or n
 
 ### 2. Add to Claude Code settings
 
-Add to your `~/.claude/settings.json` or project `.claude/settings.json`:
+Merge this entry into `.mcp.json` in your Unreal project root and approve the project-scoped server in Claude Code. [Claude Code project scope](https://code.claude.com/docs/en/mcp#project-scope)
 
 ```json
 {
   "mcpServers": {
-    "unrealclaude": {
+    "ue_toolkit": {
+      "type": "stdio",
       "command": "node",
       "args": ["/absolute/project/path/Plugins/UELLMToolkit/Resources/mcp-bridge/index.js"],
       "env": {
@@ -48,7 +49,7 @@ The [Codex setup guide](../../../../docs/codex-setup.md) includes working projec
 
 Set `MCP_EXPECTED_PROJECT_FILE` to the absolute path of the intended `.uproject` on the bridge host. With Toolkit 1.4 or later and a loopback HTTP endpoint, the bridge rechecks the project before using the catalog or forwarding a call. It sends the verified editor PID with catalog and execution requests, including native queue submission, polling, and result retrieval. `unreal_status` reports `project_file` and `project_verified`.
 
-Set `MCP_SERIALIZE_CALLS=true` to hold each editor call until its response settles on this bridge. Calls canceled while waiting are skipped. Check the editor's own job status for operations such as PIE that can continue after the tool responds. [Claude Code companion and coexistence guide](../../../../docs/claude-code-setup.md)
+Set `MCP_SERIALIZE_CALLS=true` to hold each editor call until its response settles on this bridge. Calls canceled while waiting immediately free their slots. A client timeout or interrupted response can leave the native outcome uncertain. Check editor state or the native job's terminal status before continuing with dependent changes. [Claude Code companion and coexistence guide](../../../../docs/claude-code-setup.md)
 
 ---
 

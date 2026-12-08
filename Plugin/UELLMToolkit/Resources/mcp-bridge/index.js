@@ -148,7 +148,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
   }
 
   const status = await checkUnrealConnection();
-  const target = verifyEditorTarget(status, expectedProject);
+  const target = await verifyEditorTarget(status, expectedProject);
 
   if (!status.connected || target.error) {
     rememberCatalog();
@@ -285,7 +285,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
   // Handle status check
   if (name === "unreal_status") {
     const status = await checkUnrealConnection();
-    const target = verifyEditorTarget(status, expectedProject);
+    const target = await verifyEditorTarget(status, expectedProject);
     const identity = {
       connected: status.connected,
       project: status.projectName,

@@ -123,6 +123,26 @@ printf '%s\n' "$*" >> "$UE_TEST_ACTIONS"
         self.assertIn("belongs to a different project", refused.stderr)
         self.assertTrue(all(method == "GET" for method, _, _ in self.calls))
 
+    def test_save_handles_project_path_case_using_the_filesystem(self):
+        reported_dir = self.project.with_name(self.project.name.lower())
+        try:
+            reported_dir.mkdir()
+        except FileExistsError:
+            separate_project = False
+        else:
+            separate_project = True
+            (reported_dir / "Fixture.uproject").write_text("{}")
+        self.status["projectFile"] = str(reported_dir / "Fixture.uproject")
+
+        result = self.tool("save")
+        if separate_project:
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("belongs to a different project", result.stderr)
+            self.assertTrue(all(method == "GET" for method, _, _ in self.calls))
+        else:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.calls[-1], ("POST", "/mcp/tool/asset", "4321"))
+
     def test_malformed_status_and_missing_pid_refuse_to_close(self):
         for status, diagnostic in [
             (b"not JSON", "Invalid toolkit status response"),
