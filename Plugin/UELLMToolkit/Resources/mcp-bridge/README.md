@@ -1,15 +1,12 @@
-# UnrealClaude MCP Bridge
+# UE LLM Toolkit MCP Bridge
 
-This bridges Claude Code to the UnrealClaude plugin's HTTP server, allowing Claude to directly manipulate the Unreal Editor.
+The Node.js bridge exposes the toolkit's editor tools to clients that support MCP over stdio. Run the bridge on the same machine as Unreal Editor.
 
 ## Setup
 
 ### 1. Install dependencies
 
-```bash
-cd Resources/mcp-bridge
-npm install
-```
+From the `Resources/mcp-bridge` directory inside the plugin, use Node.js 18 or newer and run `npm ci`. Use `npm test` to verify the bridge against a local test server.
 
 ### 2. Add to Claude Code settings
 
@@ -20,9 +17,9 @@ Add to your `~/.claude/settings.json` or project `.claude/settings.json`:
   "mcpServers": {
     "unrealclaude": {
       "command": "node",
-      "args": ["/path/to/UnrealClaude/Resources/mcp-bridge/index.js"],
+      "args": ["/absolute/project/path/Plugins/UELLMToolkit/Resources/mcp-bridge/index.js"],
       "env": {
-        "UNREAL_MCP_URL": "http://localhost:3000"
+        "UNREAL_MCP_URL": "http://127.0.0.1:3000"
       }
     }
   }
@@ -31,7 +28,7 @@ Add to your `~/.claude/settings.json` or project `.claude/settings.json`:
 
 ### 3. Start Unreal Editor
 
-The plugin must be running for the MCP bridge to work. When Unreal Editor starts with the UnrealClaude plugin, it automatically starts an HTTP server on port 3000.
+When Unreal Editor starts with the toolkit enabled, it serves HTTP on loopback port 3000 by default. If the editor was started with a different `-MCPPort`, use the corresponding port in `UNREAL_MCP_URL`. Call `unreal_status` to check the connected project and discovered tools.
 
 ---
 

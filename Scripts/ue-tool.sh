@@ -22,7 +22,12 @@ if [[ "${1:-}" == "--port" ]]; then
     shift 2
 fi
 
-BASE_URL="http://localhost:$PORT"
+if [[ ! "$PORT" =~ ^[1-9][0-9]{0,4}$ ]] || (( PORT > 65535 )); then
+    echo "[ERROR] Port must be between 1 and 65535." >&2
+    exit 1
+fi
+
+BASE_URL="http://127.0.0.1:$PORT"
 TOOLS_ENDPOINT="$BASE_URL/mcp/tools"
 STATUS_ENDPOINT="$BASE_URL/mcp/status"
 TOOL_ENDPOINT="$BASE_URL/mcp/tool"
@@ -32,7 +37,8 @@ GRACEFUL_TIMEOUT=30
 PLUGIN_WAIT_TIMEOUT=120
 EDITOR_PROCESS="UnrealEditor"
 
-case "$(uname -s)" in
+PLATFORM="$(uname -s)"
+case "$PLATFORM" in
     MINGW*|MSYS*|CYGWIN*) IS_WINDOWS=true ;;
     *) IS_WINDOWS=false ;;
 esac
@@ -40,50 +46,44 @@ esac
 # --- Editor/project detection ---
 
 # Auto-detect .uproject in the current working directory or parent
-find_uproject() {
+find_uproject() (
     local dir="$PWD"
-    while [[ "$dir" != "/" && "$dir" != "" ]]; do
-        local found
-        found=$(ls "$dir"/*.uproject 2>/dev/null | head -1)
-        if [[ -n "$found" ]]; then
-            echo "$found"
+    local projects
+    shopt -s nullglob
+    while [[ -n "$dir" ]]; do
+        projects=("$dir"/*.uproject)
+        if [[ ${projects[1]+set} ]]; then
+            echo "[ERROR] More than one .uproject in $dir." >&2
+            return 1
+        fi
+        if [[ -f "${projects[0]:-}" ]]; then
+            printf '%s\n' "${projects[0]}"
             return 0
         fi
+        [[ "$dir" == / ]] && break
         dir="$(dirname "$dir")"
     done
     return 1
-}
+)
 
 # Auto-detect UE editor path
 find_editor() {
-    # Check env var first
-    if [[ -n "${UE_EDITOR:-}" && -f "$UE_EDITOR" ]]; then
-        echo "$UE_EDITOR"
-        return 0
-    fi
-    # Check default launcher install locations: the project's EngineAssociation
-    # first (e.g. "5.9"), then UE 5.7
-    local p v versions=()
-    local uproject
-    if uproject=$(find_uproject); then
-        v=$(sed -n 's/.*"EngineAssociation"[[:space:]]*:[[:space:]]*"\([0-9][0-9.]*\)".*/\1/p' "$uproject" | head -1)
-        [[ -n "$v" ]] && versions+=("$v")
-    fi
-    [[ " ${versions[*]-} " == *" 5.7 "* ]] || versions+=("5.7")
-    local candidates=()
-    for v in "${versions[@]}"; do
-        candidates+=(
-            "C:/Program Files/Epic Games/UE_$v/Engine/Binaries/Win64/UnrealEditor.exe"
-            "/Users/Shared/Epic Games/UE_$v/Engine/Binaries/Mac/UnrealEditor.app/Contents/MacOS/UnrealEditor"
-        )
-    done
-    for p in "${candidates[@]}"; do
-        if [[ -f "$p" ]]; then
-            echo "$p"
-            return 0
+    local uproject="$1" editor version
+    if [[ -n "${UE_EDITOR:-}" ]]; then
+        editor="$UE_EDITOR"
+    else
+        version=$(sed -n 's/.*"EngineAssociation"[[:space:]]*:[[:space:]]*"\([0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' "$uproject")
+        [[ -n "$version" ]] || return 1
+        if [[ "$IS_WINDOWS" == true ]]; then
+            editor="${PROGRAMFILES:-C:/Program Files}/Epic Games/UE_$version/Engine/Binaries/Win64/UnrealEditor.exe"
+        elif [[ "$PLATFORM" == Darwin ]]; then
+            editor="/Users/Shared/Epic Games/UE_$version/Engine/Binaries/Mac/UnrealEditor.app/Contents/MacOS/UnrealEditor"
+        else
+            return 1
         fi
-    done
-    return 1
+    fi
+    [[ -f "$editor" ]] || return 1
+    printf '%s\n' "$editor"
 }
 
 is_running() {
@@ -99,48 +99,96 @@ ue_pids() {
         [[ -n "$cmd" ]] || continue
         case "$cmd " in
             *" -game "*|*" -server "*) [[ "$kind" == game ]] && echo "$pid" ;;
+            *" -run="*|*" -run "*) continue ;;
             *) [[ "$kind" == editor ]] && echo "$pid" ;;
         esac
     done
     return 0
 }
 
-editor_running() {
+editor_pids() {
     if [[ "$IS_WINDOWS" == true ]]; then
-        is_running "UnrealEditor.exe"
+        tasklist //FI "IMAGENAME eq UnrealEditor.exe" //FO CSV //NH 2>/dev/null |
+            awk -F'","' 'tolower($1) == "\"unrealeditor.exe" && $2 ~ /^[0-9]+$/ { print $2 }'
     else
-        [[ -n "$(ue_pids editor)" ]]
+        ue_pids editor
     fi
 }
+
+editor_running() { [[ -n "$(editor_pids)" ]]; }
+
+editor_pid_running() { editor_pids | grep -Fx -- "$1" > /dev/null; }
 
 vs_running() { is_running "devenv.exe"; }
 
 # UE treats SIGTERM as an exit request, but a second one exits hard: send it only once.
 request_editor_exit() {
     if [[ "$IS_WINDOWS" == true ]]; then
-        taskkill //IM UnrealEditor.exe > /dev/null 2>&1 || true
+        taskkill //PID "$1" > /dev/null 2>&1
     else
-        kill -TERM $(ue_pids editor) 2>/dev/null || true
+        kill -TERM "$1"
     fi
 }
 
 force_kill_editor() {
     if [[ "$IS_WINDOWS" == true ]]; then
-        taskkill //F //IM UnrealEditor.exe > /dev/null 2>&1 || true
+        taskkill //F //PID "$1" > /dev/null 2>&1
     else
-        kill -KILL $(ue_pids editor) 2>/dev/null || true
+        kill -KILL "$1"
     fi
 }
 
 plugin_responding() {
-    curl -s --max-time 3 "$STATUS_ENDPOINT" > /dev/null 2>&1
+    curl -fs --max-time 3 "$STATUS_ENDPOINT" > /dev/null 2>&1
 }
 
 check_connectivity() {
-    if ! curl -s --max-time 3 "$STATUS_ENDPOINT" > /dev/null 2>&1; then
+    if ! plugin_responding; then
         echo "[ERROR] Plugin not responding — make sure the editor is running." >&2
         exit 1
     fi
+}
+
+# Match the endpoint to this project before any process lifecycle action.
+project_editor_pid() {
+    local uproject="$1" py status pid pids
+    py=$(check_python)
+    if [[ -z "$py" ]]; then
+        echo "[ERROR] Python 3 is required to verify the editor project." >&2
+        return 1
+    fi
+    status=$(curl -fs --max-time 3 "$STATUS_ENDPOINT") || {
+        echo "[ERROR] Could not verify the editor project on port $PORT." >&2
+        return 1
+    }
+    pid=$("$py" -c '
+import json, os, sys
+data = json.load(sys.stdin)
+actual = data.get("projectDirectory")
+expected = os.path.dirname(sys.argv[1])
+canonical = lambda path: os.path.normcase(os.path.realpath(path))
+if data.get("status") != "running" or not actual or canonical(actual) != canonical(expected):
+    sys.exit("[ERROR] The toolkit endpoint belongs to a different project.")
+pid = data.get("processId")
+if pid is not None:
+    if type(pid) is not int or pid <= 1:
+        sys.exit("[ERROR] The toolkit endpoint reported an invalid process ID.")
+    print(pid)
+' "$uproject" <<< "$status") || return 1
+
+    if [[ -z "$pid" ]]; then
+        pids=$(editor_pids)
+        if [[ ! "$pids" =~ ^[1-9][0-9]*$ ]]; then
+            echo "[ERROR] The toolkit endpoint lacks a process ID and the editor is ambiguous." >&2
+            return 1
+        fi
+        pid="$pids"
+    fi
+    if ! editor_pid_running "$pid"; then
+        echo "[ERROR] The toolkit process $pid is not a running editor." >&2
+        return 1
+    fi
+    printf '%s\n' "$pid"
 }
 
 check_python() {
@@ -288,7 +336,8 @@ cmd_call() {
         esac
     done
     local tool_name="$1"
-    local json_body="${2:-'{}'}"
+    local json_body="${2-}"
+    [[ -n "$json_body" ]] || json_body='{}'
 
     check_connectivity
 
@@ -316,7 +365,7 @@ cmd_call() {
     fi
 
     # Check for tool-level failure
-    if echo "$body" | grep -q '"success"\s*:\s*false'; then
+    if grep -Eq '"success"[[:space:]]*:[[:space:]]*false' <<< "$body"; then
         exit 1
     fi
 
@@ -328,16 +377,34 @@ cmd_call() {
 
 cmd_save() {
     check_connectivity
+    local py resp
+    py=$(check_python)
+    if [[ -z "$py" ]]; then
+        echo "[ERROR] Python 3 is required to verify the save result." >&2
+        return 1
+    fi
     echo "[SAVE] Saving all assets..."
-    local resp
-    resp=$(curl -s --max-time 30 -X POST "$TOOL_ENDPOINT/asset" \
+    resp=$(curl -sS --max-time 30 -w '\n%{http_code}' -X POST "$TOOL_ENDPOINT/asset" \
         -H "Content-Type: application/json" \
-        -d '{"operation":"save_all"}' 2>&1) || {
+        -d '{"operation":"save_all"}') || {
         echo "[ERROR] Save request failed or timed out" >&2
         return 1
     }
-    if echo "$resp" | grep -q '"success"\s*:\s*false'; then
-        echo "[ERROR] Save failed: $resp" >&2
+    if ! "$py" -c '
+import json, sys
+body, http_code = sys.stdin.read().rstrip().rsplit("\n", 1)
+try:
+    data = json.loads(body)
+    if not isinstance(data, dict):
+        raise ValueError("Expected a response object")
+except ValueError:
+    sys.exit(f"[ERROR] Invalid save response (HTTP {http_code}).")
+message = data.get("message", "unknown error")
+if not http_code.startswith("2") or data.get("success") is not True:
+    sys.exit(f"[ERROR] Save failed (HTTP {http_code}): {message}")
+if (data.get("data") or {}).get("failed_count", 0) != 0:
+    sys.exit(f"[ERROR] Save incomplete: {message}")
+' <<< "$resp"; then
         return 1
     fi
     echo "[SAVE] Done"
@@ -361,33 +428,46 @@ cmd_close() {
         fi
     fi
 
-    if plugin_responding; then
-        cmd_save || {
-            echo "[WARN] Save failed — aborting to protect unsaved data" >&2
-            echo "[WARN] Save manually in the editor, then retry" >&2
-            return 1
-        }
-        sleep 2
-    else
-        echo "[WARN] Plugin not responding — closing without save"
+    local uproject pid verified_pid
+    uproject=$(find_uproject) || {
+        echo "[ERROR] No unique .uproject found. Run from your project directory." >&2
+        return 1
+    }
+    pid=$(project_editor_pid "$uproject") || return 1
+    cmd_save || return 1
+    verified_pid=$(project_editor_pid "$uproject") || return 1
+    if [[ "$pid" != "$verified_pid" ]]; then
+        echo "[ERROR] The editor process changed after the save request." >&2
+        return 1
     fi
 
     echo "[CLOSE] Requesting graceful editor shutdown..."
-    request_editor_exit
+    if ! request_editor_exit "$pid" && editor_pid_running "$pid"; then
+        echo "[WARN] The editor did not accept the shutdown request." >&2
+    fi
 
     local waited=0
-    while editor_running && [ $waited -lt $GRACEFUL_TIMEOUT ]; do
+    while editor_pid_running "$pid" && [ $waited -lt $GRACEFUL_TIMEOUT ]; do
         sleep 2
         waited=$((waited + 2))
     done
 
-    if editor_running; then
-        echo "[WARN] Editor didn't exit gracefully after ${GRACEFUL_TIMEOUT}s — force killing"
-        force_kill_editor
+    if editor_pid_running "$pid"; then
+        if [[ "$force" != "--force" ]]; then
+            echo "[ERROR] Editor still running after ${GRACEFUL_TIMEOUT}s." >&2
+            return 1
+        fi
+        verified_pid=$(project_editor_pid "$uproject") || return 1
+        if [[ "$pid" != "$verified_pid" ]]; then
+            echo "[ERROR] The editor process changed during shutdown." >&2
+            return 1
+        fi
+        echo "[CLOSE] Terminating the verified editor process $pid..."
+        force_kill_editor "$pid" || return 1
         sleep 3
     fi
 
-    if editor_running; then
+    if editor_pid_running "$pid"; then
         echo "[ERROR] Failed to close editor" >&2
         return 1
     fi
@@ -395,60 +475,41 @@ cmd_close() {
 }
 
 cmd_launch() {
+    local uproject editor deadline
+    uproject=$(find_uproject) || {
+        echo "[ERROR] No unique .uproject found. Run from your project directory." >&2
+        return 1
+    }
+
     if editor_running; then
         echo "[LAUNCH] Editor already running"
-        if plugin_responding; then
-            echo "[LAUNCH] Plugin responding"
-        else
-            echo "[LAUNCH] Waiting for plugin..."
-            local waited=0
-            while ! plugin_responding && [ $waited -lt $PLUGIN_WAIT_TIMEOUT ]; do
-                sleep 3
-                waited=$((waited + 3))
-            done
-            if plugin_responding; then
-                echo "[LAUNCH] Plugin ready"
-            else
-                echo "[WARN] Plugin not responding after ${PLUGIN_WAIT_TIMEOUT}s"
-            fi
-        fi
-        return 0
-    fi
-
-    # Find editor and project
-    local editor uproject
-    editor=$(find_editor) || {
-        echo "[ERROR] Could not find the Unreal Editor binary. Set UE_EDITOR env var." >&2
-        exit 1
-    }
-    uproject=$(find_uproject) || {
-        echo "[ERROR] No .uproject found in current directory tree. cd to your project root." >&2
-        exit 1
-    }
-
-    echo "[LAUNCH] Starting editor..."
-    echo "[LAUNCH] Project: $uproject"
-    if [[ "$editor" == */Contents/MacOS/* ]]; then
-        # -n: without it, open just activates a standalone game running the same app
-        open -n "${editor%%/Contents/MacOS/*}" --args "$uproject"
     else
-        "$editor" "$uproject" &>/dev/null &
-        disown
+        editor=$(find_editor "$uproject") || {
+            echo "[ERROR] Could not find the editor for this project's EngineAssociation. Set UE_EDITOR to its executable." >&2
+            return 1
+        }
+        echo "[LAUNCH] Project: $uproject"
+        if [[ "$editor" == */Contents/MacOS/* ]]; then
+            # Without -n, open activates an existing standalone instance of the app.
+            open -n "${editor%%/Contents/MacOS/*}" --args "$uproject" "-MCPPort=$PORT" || return 1
+        else
+            "$editor" "$uproject" "-MCPPort=$PORT" &>/dev/null &
+            disown
+        fi
     fi
 
     echo "[LAUNCH] Waiting for plugin connectivity..."
-    local waited=0
-    while ! plugin_responding && [ $waited -lt $PLUGIN_WAIT_TIMEOUT ]; do
-        sleep 3
-        waited=$((waited + 3))
+    deadline=$((SECONDS + PLUGIN_WAIT_TIMEOUT))
+    while (( SECONDS < deadline )); do
+        if plugin_responding; then
+            project_editor_pid "$uproject" > /dev/null || return 1
+            echo "[LAUNCH] Editor running, plugin ready"
+            return 0
+        fi
+        sleep 2
     done
-
-    if plugin_responding; then
-        echo "[LAUNCH] Editor running, plugin ready"
-    else
-        echo "[LAUNCH] Editor started but plugin not responding after ${PLUGIN_WAIT_TIMEOUT}s"
-        echo "[WARN] Editor may still be loading — try again shortly"
-    fi
+    echo "[ERROR] Could not verify the editor after ${PLUGIN_WAIT_TIMEOUT}s." >&2
+    return 1
 }
 
 cmd_restart() {
@@ -607,7 +668,7 @@ case "${1:-}" in
             echo "Usage: ue-tool.sh call [--raw] [--save path] <tool_name> '<json>'" >&2
             exit 1
         fi
-        cmd_call "${call_flags[@]+"${call_flags[@]}"}" "$1" "${2:-'{}'}"
+        cmd_call "${call_flags[@]+"${call_flags[@]}"}" "$1" "${2:-}"
         ;;
     generate-ref)
         cmd_generate_ref
