@@ -7,7 +7,7 @@
  * The UnrealClaude plugin runs an HTTP server (default port 3000) with editor manipulation tools.
  *
  * Environment Variables:
- *   UNREAL_MCP_URL - Base URL for Unreal MCP server (default: http://localhost:3000)
+ *   UNREAL_MCP_URL - Base URL for Unreal MCP server (default: http://127.0.0.1:3000)
  *   MCP_REQUEST_TIMEOUT_MS - HTTP request timeout in milliseconds (default: 30000)
  *   INJECT_CONTEXT - Enable automatic context injection on tool calls (default: false)
  */
@@ -41,7 +41,7 @@ import {
 
 // Configuration with defaults
 const CONFIG = {
-  unrealMcpUrl: process.env.UNREAL_MCP_URL || "http://localhost:3000",
+  unrealMcpUrl: (process.env.UNREAL_MCP_URL || "http://127.0.0.1:3000").replace(/\/+$/, ""),
   requestTimeoutMs: parseInt(process.env.MCP_REQUEST_TIMEOUT_MS, 10) || 30000,
   injectContext: process.env.INJECT_CONTEXT === "true",
   asyncEnabled: process.env.MCP_ASYNC_ENABLED !== "false",
@@ -67,9 +67,6 @@ const server = new Server(
   }
 );
 
-// Cache for tools (refreshed on each list request)
-let cachedTools = [];
-
 // Handle list_tools request
 server.setRequestHandler(ListToolsRequestSchema, async () => {
   const status = await checkUnrealConnection();
@@ -91,8 +88,6 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
   }
 
   const unrealTools = await fetchUnrealTools();
-  cachedTools = unrealTools;
-
   const mcpTools = unrealTools.map((tool) => ({
     name: `unreal_${tool.name}`,
     description: `[Unreal Editor] ${tool.description}`,
@@ -286,7 +281,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }
 
   // Strip "unreal_" prefix to get actual tool name
-  if (!name.startsWith("unreal_")) {
+  if (!/^unreal_[a-zA-Z0-9_-]+$/.test(name)) {
     return {
       content: [
         {
@@ -306,12 +301,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   let result;
   if (CONFIG.asyncEnabled && !isTaskTool) {
     const progressToken = request.params._meta?.progressToken;
-    const onProgress = progressToken
+    const onProgress = progressToken !== undefined
       ? ({ progress, total, message }) => {
           server.notification({
             method: "notifications/progress",
             params: { progressToken, progress, total: total || 0, message },
-          });
+          }).catch((error) => log.debug("Could not report progress", { error: error.message }));
         }
       : undefined;
 
