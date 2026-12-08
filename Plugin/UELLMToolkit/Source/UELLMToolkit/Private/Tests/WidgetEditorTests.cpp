@@ -47,14 +47,11 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FWidgetEditor_ResolveWidgetClass_ScriptPaths::RunTest(const FString& Parameters)
 {
-	// Full class paths outside UMG must resolve. CommonUI is reached by runtime path
-	// lookup only - the module is deliberately NOT a build dependency of this plugin.
-	UClass* CommonTextBlock = FWidgetEditor::ResolveWidgetClass(TEXT("/Script/CommonUI.CommonTextBlock"));
-	TestNotNull("/Script/CommonUI.CommonTextBlock should resolve", CommonTextBlock);
-	if (CommonTextBlock)
-	{
-		TestTrue("CommonTextBlock should be a UWidget", CommonTextBlock->IsChildOf(UWidget::StaticClass()));
-	}
+	// A widget class from an optional module is only available while that module is loaded.
+	constexpr TCHAR CommonTextPath[] = TEXT("/Script/CommonUI.CommonTextBlock");
+	UClass* LoadedCommonTextBlock = FindObject<UClass>(nullptr, CommonTextPath);
+	TestEqual("Explicit path lookup should reflect availability of the optional class",
+		FWidgetEditor::ResolveWidgetClass(CommonTextPath), LoadedCommonTextBlock);
 
 	// A UMG class given as a full path resolves too (previously double-prefixed).
 	TestEqual("/Script/UMG.TextBlock should resolve to UTextBlock",

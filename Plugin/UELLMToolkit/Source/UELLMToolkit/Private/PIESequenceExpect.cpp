@@ -42,10 +42,12 @@ FPIEMetricSample PIESequenceExpect::SampleMetrics(APlayerController* PC)
 		return Sample;
 	}
 
+	Sample.bHasController = true;
 	Sample.ControlRot = PC->GetControlRotation();
 
 	if (APawn* Pawn = PC->GetPawn())
 	{
+		Sample.bHasPawn = true;
 		Sample.PawnPos = Pawn->GetActorLocation();
 		Sample.PawnRot = Pawn->GetActorRotation();
 	}
@@ -138,6 +140,16 @@ FPIEAssertionResult PIESequenceExpect::EvaluateExpectStep(
 		Result.Message = FString::Printf(
 			TEXT("expect '%s' FAILED: unknown op '%s' (expected delta_gt, delta_lt, unchanged, or changed)"),
 			*Label, *Op);
+		return Result;
+	}
+
+	const bool bHasRequiredState = Metric == TEXT("control_rot")
+		? FromSample.bHasController && CurrentSample.bHasController
+		: FromSample.bHasPawn && CurrentSample.bHasPawn;
+	if (!bHasRequiredState)
+	{
+		Result.Message = FString::Printf(
+			TEXT("expect '%s' FAILED: metric '%s' was unavailable at one or both samples"), *Label, *Metric);
 		return Result;
 	}
 

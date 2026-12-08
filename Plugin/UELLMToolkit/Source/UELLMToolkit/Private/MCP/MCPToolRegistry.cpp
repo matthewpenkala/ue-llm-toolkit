@@ -345,6 +345,16 @@ FMCPToolResult FMCPToolRegistry::ExecuteTool(const FString& ToolName, const TSha
 			Warning += FString::Join(ValidNames, TEXT(", "));
 
 			Result.Message += Warning;
+			if (!Result.Data)
+			{
+				Result.Data = MakeShared<FJsonObject>();
+			}
+			TArray<TSharedPtr<FJsonValue>> IgnoredParams;
+			for (const FString& Name : UnknownParams)
+			{
+				IgnoredParams.Add(MakeShared<FJsonValueString>(Name));
+			}
+			Result.Data->SetArrayField(TEXT("ignored_params"), MoveTemp(IgnoredParams));
 			UE_LOG(LogUnrealClaude, Warning, TEXT("Tool '%s': unknown params: %s"),
 				*ToolName, *FString::Join(UnknownParams, TEXT(", ")));
 		}

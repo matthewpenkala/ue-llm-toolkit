@@ -898,7 +898,14 @@ FMCPToolResult FMCPTool_GameplayDebug::ExecuteRunSequence(const TSharedRef<FJson
 			Step.Op = Op;
 
 			double ThresholdDouble = 0.0;
-			(*StepObj)->TryGetNumberField(TEXT("value"), ThresholdDouble);
+			const bool bRequiredValue = Op == TEXT("delta_gt") || Op == TEXT("delta_lt");
+			if ((bRequiredValue || (*StepObj)->HasField(TEXT("value")))
+				&& (!(*StepObj)->TryGetNumberField(TEXT("value"), ThresholdDouble)
+					|| !FMath::IsFinite(ThresholdDouble) || ThresholdDouble < 0.0 || ThresholdDouble > MAX_flt))
+			{
+				return FMCPToolResult::Error(FString::Printf(
+					TEXT("Step %d (expect): 'value' must be a finite non-negative number"), i));
+			}
 			Step.Threshold = static_cast<float>(ThresholdDouble);
 
 			FString Label;

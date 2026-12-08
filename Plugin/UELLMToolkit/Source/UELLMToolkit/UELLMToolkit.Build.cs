@@ -92,6 +92,7 @@ public class UELLMToolkit : ModuleRules
 				// Static mesh vertex transform (FStaticMeshOperations::ApplyTransform)
 				"StaticMeshDescription",
 				// Sequencer
+				"LevelEditor",
 				"LevelSequence",
 				"LevelSequenceEditor",
 				"MovieScene",

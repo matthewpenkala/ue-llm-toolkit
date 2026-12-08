@@ -254,9 +254,11 @@ bool FPIESequenceExpect_EvaluateExpectStep_WalkForwardMovesPawnPasses::RunTest(c
 {
 	// Mirrors the ticket's own example JSON: mark pre_walk, then expect pawn_pos delta_gt 100.
 	FPIEMetricSample PreWalk;
+	PreWalk.bHasPawn = true;
 	PreWalk.PawnPos = FVector(0.f, 0.f, 0.f);
 
 	FPIEMetricSample PostWalk;
+	PostWalk.bHasPawn = true;
 	PostWalk.PawnPos = FVector(250.f, 0.f, 0.f);
 
 	FPIEAssertionResult Result = PIESequenceExpect::EvaluateExpectStep(
@@ -280,6 +282,7 @@ bool FPIESequenceExpect_EvaluateExpectStep_NoMovementFailsDeltaGt::RunTest(const
 {
 	// This is the exact bug MACH-147 exists to catch: injected input, but the pawn never moved.
 	FPIEMetricSample Sample;
+	Sample.bHasPawn = true;
 	Sample.PawnPos = FVector(100.f, 200.f, 0.f);
 
 	FPIEAssertionResult Result = PIESequenceExpect::EvaluateExpectStep(
@@ -290,6 +293,22 @@ bool FPIESequenceExpect_EvaluateExpectStep_NoMovementFailsDeltaGt::RunTest(const
 	TestFalse("Zero movement must fail a delta_gt assertion", Result.bPassed);
 	TestEqual("Measured distance should be zero", Result.Measured, 0.f, 0.01f);
 
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FPIESequenceExpect_MissingMetricSample,
+	"UnrealClaude.PIESequence.Expect.EvaluateExpectStep.MissingMetricSample",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
+)
+
+bool FPIESequenceExpect_MissingMetricSample::RunTest(const FString& Parameters)
+{
+	const FPIEAssertionResult Result = PIESequenceExpect::EvaluateExpectStep(
+		TEXT("missing_pawn"), TEXT("pawn_pos"), TEXT("unchanged"), 0.f, TEXT("origin"),
+		true, FPIEMetricSample(), FPIEMetricSample());
+	TestFalse("Missing pawn samples must fail even for an unchanged check", Result.bPassed);
+	TestTrue("Failure explains the unavailable metric", Result.Message.Contains(TEXT("unavailable")));
 	return true;
 }
 

@@ -108,7 +108,8 @@ FMCPToolResult FMCPTool_ScenePerformance::HandleAnalyzeScene(const TSharedRef<FJ
 FMCPToolResult FMCPTool_ScenePerformance::HandleListTraces(const TSharedRef<FJsonObject>& Params)
 {
 	FString PathFilter = ExtractOptionalString(Params, TEXT("path_filter"));
-	FString ProfilingDir = FPaths::ProfilingDir();
+	FString ProfilingDir = FPaths::ConvertRelativePathToFull(FPaths::ProfilingDir());
+	FPaths::NormalizeDirectoryName(ProfilingDir);
 
 	// Check if profiling directory exists
 	if (!IFileManager::Get().DirectoryExists(*ProfilingDir))
@@ -122,7 +123,17 @@ FMCPToolResult FMCPTool_ScenePerformance::HandleListTraces(const TSharedRef<FJso
 	FString SearchDir = ProfilingDir;
 	if (!PathFilter.IsEmpty())
 	{
+		if (!FPaths::IsRelative(PathFilter))
+		{
+			return FMCPToolResult::Error(TEXT("path_filter must name a relative profiling subdirectory"));
+		}
+		FPaths::NormalizeDirectoryName(PathFilter);
 		SearchDir = FPaths::Combine(ProfilingDir, PathFilter);
+		if (!FPaths::CollapseRelativeDirectories(SearchDir)
+			|| !FPaths::IsUnderDirectory(SearchDir, ProfilingDir))
+		{
+			return FMCPToolResult::Error(TEXT("path_filter must stay inside the profiling directory"));
+		}
 		if (!IFileManager::Get().DirectoryExists(*SearchDir))
 		{
 			return FMCPToolResult::Error(FString::Printf(

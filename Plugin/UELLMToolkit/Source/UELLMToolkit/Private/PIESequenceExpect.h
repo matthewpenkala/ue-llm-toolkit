@@ -16,6 +16,8 @@ class APlayerController;
  */
 struct FPIEMetricSample
 {
+	bool bHasController = false;
+	bool bHasPawn = false;
 	FVector PawnPos = FVector::ZeroVector;
 	FRotator PawnRot = FRotator::ZeroRotator;
 	FRotator ControlRot = FRotator::ZeroRotator;

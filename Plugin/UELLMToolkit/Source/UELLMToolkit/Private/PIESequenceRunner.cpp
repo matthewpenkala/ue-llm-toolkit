@@ -411,7 +411,9 @@ FPIESequenceResult FPIESequenceRunner::GetStatus() const
 	Result.Captures = CaptureEntries;
 	Result.Assertions = AssertionResults;
 	Result.Warnings = Warnings;
-	Result.Verdict = PIESequenceExpect::ComputeVerdict(AssertionResults);
+	Result.Verdict = State == EPIESequenceState::Failed ? TEXT("fail")
+		: State == EPIESequenceState::Completed ? PIESequenceExpect::ComputeVerdict(AssertionResults)
+		: TEXT("unverified");
 
 	if (FrameGrabber.IsValid())
 	{
@@ -1135,17 +1137,16 @@ void FPIESequenceRunner::CheckActionReachability()
 
 	// GetEnhancedActionMappingsView() is the public accessor, but it only exists from 5.8.
 	// On 5.6/5.7 the only equivalent is GetEnhancedActionMappings(), which is protected —
-	// reach it through a derived type that re-exposes it, so every engine version checks the
-	// same instanced mappings rather than silently losing the diagnostic on older engines.
+	// take a base member pointer from a derived scope, where protected access is legal.
 #if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 8
 	const TConstArrayView<const FEnhancedActionKeyMapping> Mappings = PlayerInput->GetEnhancedActionMappingsView();
 #else
 	struct FEnhancedMappingAccessor : public UEnhancedPlayerInput
 	{
-		using UEnhancedPlayerInput::GetEnhancedActionMappings;
+		static auto GetMappingsMember() { return &FEnhancedMappingAccessor::GetEnhancedActionMappings; }
 	};
 	const TConstArrayView<const FEnhancedActionKeyMapping> Mappings =
-		static_cast<const FEnhancedMappingAccessor*>(PlayerInput)->GetEnhancedActionMappings();
+		(PlayerInput->*FEnhancedMappingAccessor::GetMappingsMember())();
 #endif
 
 	for (const FString& ActionPath : ActionPathsToCheck)
@@ -1290,6 +1291,7 @@ namespace
 	void AppendAssertionsToManifest(
 		const TArray<FPIEAssertionResult>& AssertionResults,
 		const TArray<FString>& Warnings,
+		EPIESequenceState State,
 		const TSharedRef<FJsonObject>& Manifest,
 		int32& OutFailedCount)
 	{
@@ -1313,7 +1315,9 @@ namespace
 			}
 		}
 		Manifest->SetArrayField(TEXT("assertions"), AssertionsArray);
-		Manifest->SetStringField(TEXT("verdict"), PIESequenceExpect::ComputeVerdict(AssertionResults));
+		Manifest->SetStringField(TEXT("verdict"), State == EPIESequenceState::Failed
+			? TEXT("fail")
+			: PIESequenceExpect::ComputeVerdict(AssertionResults));
 
 		TArray<TSharedPtr<FJsonValue>> WarningsArray;
 		for (const FString& W : Warnings)
@@ -1359,7 +1363,7 @@ void FPIESequenceRunner::WriteManifest()
 	Manifest->SetStringField(TEXT("name"), Name);
 
 	int32 FailedAssertionCount = 0;
-	AppendAssertionsToManifest(AssertionResults, Warnings, Manifest.ToSharedRef(), FailedAssertionCount);
+	AppendAssertionsToManifest(AssertionResults, Warnings, State, Manifest.ToSharedRef(), FailedAssertionCount);
 	const bool bAssertionsFailed = FailedAssertionCount > 0;
 
 	Manifest->SetStringField(TEXT("status"),
