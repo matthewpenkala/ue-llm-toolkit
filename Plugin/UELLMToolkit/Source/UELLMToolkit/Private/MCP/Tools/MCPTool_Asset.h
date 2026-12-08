@@ -74,6 +74,9 @@ private:
 	// Asset loading
 	UObject* LoadAssetByPath(const FString& AssetPath, FString& OutError);
 
+	/** Fully loads an asset's package so lazily-created Blueprint class/CDO exports exist before a rename. */
+	static void FullyLoadForRename(UObject* Asset);
+
 	// Utility
 	TSharedPtr<FJsonObject> BuildAssetInfoJson(UObject* Asset);
 	TArray<TSharedPtr<FJsonValue>> GetAssetProperties(UObject* Asset, bool bEditableOnly);

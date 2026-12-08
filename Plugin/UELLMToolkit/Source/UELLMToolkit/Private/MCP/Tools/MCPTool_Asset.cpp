@@ -9,6 +9,7 @@
 #include "AssetRegistry/IAssetRegistry.h"
 #include "EditorAssetLibrary.h"
 #include "UObject/SavePackage.h"
+#include "UObject/Linker.h"
 #include "Misc/PackageName.h"
 #include "UObject/PropertyAccessUtil.h"
 #include "Engine/SkeletalMesh.h"
@@ -22,6 +23,24 @@
 #include "Animation/AnimationAsset.h"
 #include "Animation/Skeleton.h"
 
+// Collapse duplicate slashes and strip a single trailing slash so the asset
+// registry's exact-match GetAssetsByPath() lookup succeeds regardless of how
+// the caller formatted the folder path (e.g. "/Game/" -> "/Game", but never
+// down to an empty string).
+static FString NormalizeAssetFolderPath(const FString& InPath)
+{
+	FString Normalized = InPath;
+	while (Normalized.Contains(TEXT("//")))
+	{
+		Normalized.ReplaceInline(TEXT("//"), TEXT("/"));
+	}
+	if (Normalized.Len() > 1 && Normalized.EndsWith(TEXT("/")))
+	{
+		Normalized.LeftChopInline(1);
+	}
+	return Normalized;
+}
+
 FMCPToolInfo FMCPTool_Asset::GetInfo() const
 {
 	FMCPToolInfo Info;
@@ -30,7 +49,7 @@ FMCPToolInfo FMCPTool_Asset::GetInfo() const
 		"Generic asset operations — properties, save, query, rename, duplicate, delete, migrate.\n\n"
 		"Read Operations:\n"
 		"- 'get_asset_info': Asset metadata + optional editable property list. Params: asset_path; include_properties (default false)\n"
-		"- 'list_assets': List assets in folder by class. Params: directory, class_filter, recursive (default false), limit (default 25)\n"
+		"- 'list_assets': List assets in folder by class. Params: folder_path, class_filter, recursive (default false), limit (default 25)\n"
 		"- 'get_hashes': Get content hashes for one or more assets (change detection)\n\n"
 		"Write Operations:\n"
 		"- 'set_asset_property': Set any editable UProperty on an asset. Params: asset_path, property (dot path), value\n"
@@ -46,7 +65,7 @@ FMCPToolInfo FMCPTool_Asset::GetInfo() const
 		"- 'open_editor': Open asset in UE editor. Params: asset_path\n"
 		"- 'set_preview_mesh': Set preview mesh on an asset. Params: asset_path, mesh_path\n\n"
 		"Quick Start:\n"
-		"  List assets: {\"operation\":\"list_assets\",\"directory\":\"/Game/Animations\",\"class_filter\":\"AnimMontage\",\"recursive\":true}\n"
+		"  List assets: {\"operation\":\"list_assets\",\"folder_path\":\"/Game/Animations\",\"class_filter\":\"AnimMontage\",\"recursive\":true}\n"
 		"  Get info: {\"operation\":\"get_asset_info\",\"asset_path\":\"/Game/Characters/SK_Hero\",\"include_properties\":true}\n"
 		"  Set property: {\"operation\":\"set_asset_property\",\"asset_path\":\"/Game/Characters/SK_Hero\",\"property\":\"bEnablePerPolyCollision\",\"value\":true}\n"
 		"  Save all: {\"operation\":\"save_all\"}"
@@ -78,7 +97,7 @@ FMCPToolInfo FMCPTool_Asset::GetInfo() const
 
 	// list_assets params
 	Info.Parameters.Add(FMCPToolParameter(TEXT("directory"), TEXT("string"),
-		TEXT("Directory to list (e.g., /Game/Characters/)"), false));
+		TEXT("Deprecated alias for folder_path (list_assets). Ignored if folder_path is also set."), false));
 	Info.Parameters.Add(FMCPToolParameter(TEXT("class_filter"), TEXT("string"),
 		TEXT("Filter by class name (e.g., SkeletalMesh, StaticMesh, Material)"), false));
 	Info.Parameters.Add(FMCPToolParameter(TEXT("recursive"), TEXT("boolean"),
@@ -102,9 +121,9 @@ FMCPToolInfo FMCPTool_Asset::GetInfo() const
 	Info.Parameters.Add(FMCPToolParameter(TEXT("force"), TEXT("boolean"),
 		TEXT("Force delete even if referenced (default: false)"), false, TEXT("false")));
 
-	// folder operation params
+	// folder operation params (also used by list_assets as the folder to list; default /Game)
 	Info.Parameters.Add(FMCPToolParameter(TEXT("folder_path"), TEXT("string"),
-		TEXT("Folder path for create/rename/delete_folder (e.g. /Game/Animations/NewFolder)"), false));
+		TEXT("Folder path for list_assets/create_folder/rename_folder/delete_folder (e.g. /Game/Animations/NewFolder). list_assets defaults to /Game."), false));
 	Info.Parameters.Add(FMCPToolParameter(TEXT("new_folder_path"), TEXT("string"),
 		TEXT("Destination path for rename_folder (e.g. /Game/Animations/Renamed)"), false));
 
@@ -130,7 +149,8 @@ FMCPToolResult FMCPTool_Asset::Execute(const TSharedRef<FJsonObject>& Params)
 	static const TMap<FString, FString> ParamAliases = {
 		{TEXT("blueprint_path"), TEXT("asset_path")},
 		{TEXT("path"), TEXT("asset_path")},
-		{TEXT("asset_class"), TEXT("class_filter")}
+		{TEXT("asset_class"), TEXT("class_filter")},
+		{TEXT("directory"), TEXT("folder_path")}
 	};
 	ResolveParamAliases(Params, ParamAliases);
 
@@ -430,11 +450,12 @@ FMCPToolResult FMCPTool_Asset::ExecuteGetAssetInfo(const TSharedRef<FJsonObject>
 
 FMCPToolResult FMCPTool_Asset::ExecuteListAssets(const TSharedRef<FJsonObject>& Params)
 {
-	FString Directory = TEXT("/Game/");
-	if (Params->HasField(TEXT("directory")))
+	FString Directory = TEXT("/Game");
+	if (Params->HasField(TEXT("folder_path")))
 	{
-		Directory = Params->GetStringField(TEXT("directory"));
+		Directory = Params->GetStringField(TEXT("folder_path"));
 	}
+	Directory = NormalizeAssetFolderPath(Directory);
 
 	TOptional<FMCPToolResult> Error;
 	if (!ValidateBlueprintPathParam(Directory, Error))
@@ -498,6 +519,7 @@ FMCPToolResult FMCPTool_Asset::ExecuteListAssets(const TSharedRef<FJsonObject>& 
 	}
 
 	TSharedPtr<FJsonObject> ResultData = MakeShared<FJsonObject>();
+	ResultData->SetStringField(TEXT("folder_path"), Directory);
 	ResultData->SetStringField(TEXT("directory"), Directory);
 	ResultData->SetNumberField(TEXT("count"), Count);
 	ResultData->SetNumberField(TEXT("total_found"), Assets.Num());
@@ -538,6 +560,10 @@ FMCPToolResult FMCPTool_Asset::ExecuteRename(const TSharedRef<FJsonObject>& Para
 		return FMCPToolResult::Error(LoadError);
 	}
 
+	// Blueprint packages must be fully loaded before the rename or the post-rename save
+	// asserts in the linker. See FullyLoadForRename().
+	FullyLoadForRename(Asset);
+
 	FString CurrentPackagePath = FPackageName::GetLongPackagePath(Asset->GetOutermost()->GetName());
 	FString CurrentAssetName = Asset->GetName();
 
@@ -548,6 +574,11 @@ FMCPToolResult FMCPTool_Asset::ExecuteRename(const TSharedRef<FJsonObject>& Para
 
 	TArray<FAssetRenameData> RenameData;
 	RenameData.Emplace(Asset, TargetPackagePath, TargetAssetName);
+
+	// Suppress the "Unable to Check Out From Revision Control!" modal — it blocks the game
+	// thread and hangs the HTTP handler. UEditorAssetSubsystem::RenameDirectory does the same.
+	TGuardValue<bool> UnattendedScriptGuard(GIsRunningUnattendedScript, true);
+
 	bool bSuccess = AssetTools.RenameAssets(RenameData);
 
 	if (!bSuccess)
@@ -834,16 +865,59 @@ FMCPToolResult FMCPTool_Asset::ExecuteRenameFolder(const TSharedRef<FJsonObject>
 		return FMCPToolResult::Error(FString::Printf(TEXT("Source folder does not exist: %s"), *FolderPath));
 	}
 
+	// Fully load every asset in the folder before handing off to the engine. RenameDirectory()
+	// offers no hook point inside it, and a partially loaded Blueprint package asserts in the
+	// linker during the post-rename save — see FullyLoadForRename(). Normalise first: the
+	// registry's path lookup is an exact match, so a trailing slash would silently return
+	// nothing and turn this whole pre-walk into a no-op.
+	const FString NormalizedFolderPath = NormalizeAssetFolderPath(FolderPath);
+
+	IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
+
+	TArray<FAssetData> FolderAssets;
+	AssetRegistry.GetAssetsByPath(FName(*NormalizedFolderPath), FolderAssets, /*bRecursive=*/true);
+
+	int32 PreloadedCount = 0;
+	TArray<FString> PreloadWarnings;
+
+	for (const FAssetData& AssetData : FolderAssets)
+	{
+		UObject* PreloadAsset = AssetData.GetAsset();
+		if (!PreloadAsset)
+		{
+			// Report, don't abort — RenameDirectory() hard-fails on a load error of its own,
+			// so let it be the thing that decides whether the move can proceed.
+			PreloadWarnings.Add(FString::Printf(
+				TEXT("Failed to preload %s"), *AssetData.GetObjectPathString()));
+			continue;
+		}
+
+		FullyLoadForRename(PreloadAsset);
+		PreloadedCount++;
+	}
+
 	bool bSuccess = UEditorAssetLibrary::RenameDirectory(FolderPath, NewFolderPath);
 	if (!bSuccess)
 	{
 		return FMCPToolResult::Error(FString::Printf(
-			TEXT("Failed to rename folder %s to %s"), *FolderPath, *NewFolderPath));
+			TEXT("Failed to rename folder %s to %s (preloaded %d of %d assets, %d failed to load)"),
+			*FolderPath, *NewFolderPath, PreloadedCount, FolderAssets.Num(), PreloadWarnings.Num()));
 	}
 
 	TSharedPtr<FJsonObject> ResultData = MakeShared<FJsonObject>();
 	ResultData->SetStringField(TEXT("old_path"), FolderPath);
 	ResultData->SetStringField(TEXT("new_path"), NewFolderPath);
+	ResultData->SetNumberField(TEXT("preloaded_count"), PreloadedCount);
+
+	if (PreloadWarnings.Num() > 0)
+	{
+		TArray<TSharedPtr<FJsonValue>> WarningArr;
+		for (const FString& Warning : PreloadWarnings)
+		{
+			WarningArr.Add(MakeShared<FJsonValueString>(Warning));
+		}
+		ResultData->SetArrayField(TEXT("warnings"), WarningArr);
+	}
 
 	return FMCPToolResult::Success(
 		FString::Printf(TEXT("Renamed folder %s -> %s"), *FolderPath, *NewFolderPath),
@@ -1150,6 +1224,48 @@ UObject* FMCPTool_Asset::LoadAssetByPath(const FString& AssetPath, FString& OutE
 	}
 
 	return Asset;
+}
+
+void FMCPTool_Asset::FullyLoadForRename(UObject* Asset)
+{
+	// Moving a package that contains a Blueprint kills the editor with
+	// "Assertion failed: !Index.IsNull() [Linker.h] [Line: 89]". Only the UBlueprint export
+	// is normally created; the sibling generated class (X_C) and its CDO (Default__X_C)
+	// exports stay lazy. The rename moves the Blueprint and its class into the new package,
+	// and the save that RenameAssets performs afterwards flushes the OLD package's linker,
+	// which then tries to create Default__X_C, cannot resolve the class that was just
+	// renamed away, and trips a null FPackageIndex.
+	//
+	// Loading alone does NOT fix this, and it is worth saying so plainly because it is the
+	// obvious thing to reach for: fully loading the package materialises those exports, but
+	// the rename then moves them out from under the old linker, which is flushed afterwards
+	// and re-attempts the creation regardless. Measured — the assert was unchanged.
+	//
+	// So do both, in this order: fully load so every export exists as a live object, then
+	// detach the linker so nothing can lazily resolve against the stale export table later.
+	// The single-argument ResetLoaders overload is identical on 5.6/5.7/5.8 (the array one
+	// is not — TArrayView on 5.6, TConstArrayView after), so it needs no version guard.
+	UPackage* Package = Asset ? Asset->GetOutermost() : nullptr;
+
+	if (Package)
+	{
+		Package->FullyLoad();
+	}
+
+	// Force the CDO into existence specifically, while the linker is still attached.
+	if (UBlueprint* Blueprint = Cast<UBlueprint>(Asset))
+	{
+		if (UClass* GeneratedClass = Blueprint->GeneratedClass.Get())
+		{
+			GeneratedClass->GetDefaultObject(true);
+		}
+	}
+
+	// Must come last: once the loader is reset, nothing further can be read from disk.
+	if (Package)
+	{
+		ResetLoaders(Package);
+	}
 }
 
 bool FMCPTool_Asset::NavigateToProperty(
