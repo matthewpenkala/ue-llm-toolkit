@@ -6,7 +6,7 @@
     {
       "name": "ue-toolkit",
       "source": "./Integrations/ClaudeCode",
-      "description": "Run project-scoped Unreal asset audits, Blueprint diagnostics, and PIE verification."
+      "description": "Run project-scoped Unreal asset audits, Blueprint diagnostics, PIE verification, and treatment exploration."
     }
   ]
 }

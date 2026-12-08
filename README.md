@@ -57,6 +57,9 @@ curl http://localhost:3000/mcp/status
 
 For saved maps and Level Sequences, use the [UE 5.7 review-render workflow](docs/ue57-review-workflow.md) to render a specified frame range through a dedicated Movie Render Queue with a verified output manifest.
 
+- [Motion revision](docs/motion-revision-workflow.md) applies exact timing notes to a duplicate or verifies changes already saved in Sequencer. Compare the renders with a shared audio cue and export the alternatives with native timing markers to OpenTimelineIO.
+- [Treatment exploration](docs/treatment-exploration-workflow.md) builds distinct native takes from a brief, presents them together with aligned reference audio, and uses the rendered evidence to guide the next pass. Hybrids preserve their parent takes.
+
 ## Quick Start
 
 ### **Always load a domain first.**
@@ -268,7 +271,7 @@ Set `UNREAL_MCP_URL=http://127.0.0.1:3001` in the client's MCP configuration whe
 
 Set `MCP_TOOL_MODE=discovery` to list a small set of tools for search, schema lookup, and invocation. An optional `MCP_ALLOWED_TOOLS` list restricts which editor tools this bridge will forward. A project-bound connection also provides read-only [recovery for acknowledged tasks](docs/dependency-paths-and-task-recovery.md#recover-an-acknowledged-task). See the [Codex setup guide](docs/codex-setup.md) for project-scoped configuration and instructions for using the toolkit alongside Epic's Unreal MCP.
 
-The [Claude Code companion](docs/claude-code-setup.md) adds an explicit editor workflow for audits, Blueprint diagnostics, and PIE. The guide includes exact project binding, optional call serialization, and setup alongside Epic's Unreal Engine Skills.
+The [Claude Code companion](docs/claude-code-setup.md) adds editor workflows for audits, Blueprint diagnostics and PIE, along with the `explore` skill for treatment exploration. The guide includes exact project binding, optional call serialization, and setup alongside Epic's Unreal Engine Skills.
 
 In Claude Code 2.1.275 or later, install the companion with `/plugin install ue-toolkit --marketplace matthewpenkala/ue-llm-toolkit`. Use the guide for project-scoped installation and MCP configuration.
 

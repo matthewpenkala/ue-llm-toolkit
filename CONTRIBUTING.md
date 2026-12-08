@@ -114,6 +114,10 @@ For long-running operations, users can submit via the task queue (`task_submit` 
 - No `#pragma once` — it's already standard in UE
 - Use `TEXT()` for all string literals passed to UE APIs
 
+## Replaying saved treatment receipts
+
+Run the Python suite from the project root with `python -B -m unittest discover -s Scripts/tests`. To include replay of saved treatment receipts, set `UE_TREATMENT_EXPLORE_DIR` to an existing exploration workspace containing `brief.json`, `stage/`, and the first pass's plans and authoring receipt under `passes/01/`. These checks use the saved receipts and run without launching Unreal. Keep local workspaces and private evidence outside the tracked source or under the ignored `.project-local/` folder.
+
 ## Reporting Issues
 
 Open an issue with:
