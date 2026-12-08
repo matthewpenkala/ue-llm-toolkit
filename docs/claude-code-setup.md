@@ -55,6 +55,8 @@ Project binding requires Toolkit 1.4 or later in the editor. The bridge verifies
 
 ## Use Epic's native skill alongside the toolkit
 
+On stock UE 5.7.4, connect the toolkit for live calls. For map comparisons and cinematic review renders, use the [UE 5.7 workflow](ue57-review-workflow.md) with a separate native Movie Render Queue process.
+
 | | Epic's Unreal Engine Skills | UE LLM Toolkit companion |
 |---|---|---|
 | Client workflow | Epic's Claude plugin, including a Bash SessionStart hook and Unreal conventions | Project-scoped skill invoked with `/ue-toolkit:editor` |

@@ -55,6 +55,8 @@ Verify:
 curl http://localhost:3000/mcp/status
 ```
 
+For saved maps and Level Sequences, use the [UE 5.7 review-render workflow](docs/ue57-review-workflow.md) to render a specified frame range through a dedicated Movie Render Queue with a verified output manifest.
+
 ## Quick Start
 
 ### **Always load a domain first.**
