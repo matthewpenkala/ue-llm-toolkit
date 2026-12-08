@@ -46,6 +46,10 @@
 			"Enabled": true
 		},
 		{
+			"Name": "MeshModelingToolset",
+			"Enabled": true
+		},
+		{
 			"Name": "Takes",
 			"Enabled": true
 		},
