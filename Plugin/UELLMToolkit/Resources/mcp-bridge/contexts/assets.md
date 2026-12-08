@@ -257,7 +257,12 @@ The `asset` tool provides generic operations for modifying and saving Content Br
 | `set_asset_property` | Set a property on an asset | asset_path, property, value |
 | `save_asset` | Save asset to disk | asset_path |
 | `get_asset_info` | Get asset information | asset_path |
-| `list_assets` | List assets in directory | directory |
+| `list_assets` | List assets in directory | folder_path |
+
+`list_assets` also accepts `directory` as a deprecated alias for `folder_path` — it still
+works, but `folder_path` is the canonical name and should be used in new code. Whichever
+name you use, do not add a trailing slash to the path: the asset registry matches
+`/Game/Characters`, not `/Game/Characters/`.
 
 ### Example Usage
 
@@ -293,9 +298,10 @@ The `asset` tool provides generic operations for modifying and saving Content Br
 }
 
 // List assets in a directory
+// Note: no trailing slash on folder_path — "/Game/Characters/" will not match anything.
 {
   "operation": "list_assets",
-  "directory": "/Game/Characters/",
+  "folder_path": "/Game/Characters",
   "class_filter": "SkeletalMesh",
   "recursive": true,
   "limit": 50

@@ -1,6 +1,7 @@
 // Copyright Natali Caggiano. All Rights Reserved.
 
 #include "PIESequenceRunner.h"
+#include "Runtime/Launch/Resources/Version.h"  // ENGINE_MINOR_VERSION, for the 5.8 input-mapping guard below
 #include "PIEFrameGrabber.h"
 #include "SequencerController.h"
 #include "UnrealClaudeModule.h"
@@ -20,9 +21,10 @@
 #include "RenderingThread.h"
 #include "Serialization/JsonWriter.h"
 #include "Serialization/JsonSerializer.h"
-#include "GameFramework/Character.h"
-#include "GameFramework/CharacterMovementComponent.h"
+#include "EnhancedPlayerInput.h"
+#include "EnhancedActionKeyMapping.h"
 #include "Framework/Application/SlateApplication.h"
+#include "GameFramework/Pawn.h"
 #include "Slate/SceneViewport.h"
 #include "GenericPlatform/GenericWindow.h"
 
@@ -186,6 +188,9 @@ void FPIESequenceRunner::Start(
 	ActiveHolds.Empty();
 	ScheduledStepHandles.Empty();
 	DiagLog.Empty();
+	RecordedMarks.Empty();
+	AssertionResults.Empty();
+	Warnings.Empty();
 	StartTime = FPlatformTime::Seconds();
 	EndTime = 0.0;
 
@@ -279,6 +284,9 @@ void FPIESequenceRunner::StartRunSequence(
 	StopAllTapes();
 	ScheduledStepHandles.Empty();
 	DiagLog.Empty();
+	RecordedMarks.Empty();
+	AssertionResults.Empty();
+	Warnings.Empty();
 	StartTime = FPlatformTime::Seconds();
 	EndTime = 0.0;
 	bTakeRecord = bInTakeRecord;
@@ -401,6 +409,11 @@ FPIESequenceResult FPIESequenceRunner::GetStatus() const
 	Result.StartTime = StartTime;
 	Result.EndTime = EndTime;
 	Result.Captures = CaptureEntries;
+	Result.Assertions = AssertionResults;
+	Result.Warnings = Warnings;
+	Result.Verdict = State == EPIESequenceState::Failed ? TEXT("fail")
+		: State == EPIESequenceState::Completed ? PIESequenceExpect::ComputeVerdict(AssertionResults)
+		: TEXT("unverified");
 
 	if (FrameGrabber.IsValid())
 	{
@@ -519,6 +532,8 @@ void FPIESequenceRunner::OnSettleComplete()
 	AddDiagEntry(TEXT("settle_complete"));
 
 	State = EPIESequenceState::Running;
+
+	CheckActionReachability();
 
 	if (AutoCaptureEveryNFrames > 0)
 	{
@@ -732,6 +747,12 @@ void FPIESequenceRunner::ExecuteStep(const FPIESequenceStep& Step)
 		break;
 	case EPIEStepType::InputTape:
 		ExecuteInputTapeStep(Step, CurrentStepIndex);
+		break;
+	case EPIEStepType::Mark:
+		ExecuteMarkStep(Step);
+		break;
+	case EPIEStepType::Expect:
+		ExecuteExpectStep(Step);
 		break;
 	}
 }
@@ -997,6 +1018,157 @@ void FPIESequenceRunner::ExecuteConsoleStep(const FPIESequenceStep& Step)
 		*Step.Command, static_cast<uint64>(GFrameNumber));
 }
 
+void FPIESequenceRunner::ExecuteMarkStep(const FPIESequenceStep& Step)
+{
+	UWorld* PIEWorld = GetPIEWorld();
+	APlayerController* PC = PIEWorld ? PIEWorld->GetFirstPlayerController() : nullptr;
+
+	FPIEMetricSample Sample = PIESequenceExpect::SampleMetrics(PC);
+	RecordedMarks.Add(Step.MarkName, Sample);
+
+	LogPlayerState(*FString::Printf(TEXT("MARK %s"), *Step.MarkName));
+	AddDiagEntry(FString::Printf(TEXT("mark:%s"), *Step.MarkName));
+
+	UE_LOG(LogUnrealClaude, Log, TEXT("PIESequenceRunner: Mark step - recorded '%s' (frame %llu)"),
+		*Step.MarkName, static_cast<uint64>(GFrameNumber));
+}
+
+void FPIESequenceRunner::ExecuteExpectStep(const FPIESequenceStep& Step)
+{
+	UWorld* PIEWorld = GetPIEWorld();
+	APlayerController* PC = PIEWorld ? PIEWorld->GetFirstPlayerController() : nullptr;
+
+	FPIEMetricSample CurrentSample = PIESequenceExpect::SampleMetrics(PC);
+
+	const FPIEMetricSample* FromSample = RecordedMarks.Find(Step.MarkName);
+	const bool bFromFound = FromSample != nullptr;
+
+	FPIEAssertionResult Result = PIESequenceExpect::EvaluateExpectStep(
+		Step.Label, Step.Metric, Step.Op, Step.Threshold,
+		Step.MarkName, bFromFound,
+		bFromFound ? *FromSample : FPIEMetricSample(),
+		CurrentSample);
+
+	AssertionResults.Add(Result);
+
+	LogPlayerState(*FString::Printf(TEXT("EXPECT %s"), *Result.Label));
+	AddDiagEntry(FString::Printf(TEXT("expect:%s result=%s"), *Result.Label, Result.bPassed ? TEXT("pass") : TEXT("fail")));
+
+	if (Result.bPassed)
+	{
+		UE_LOG(LogUnrealClaude, Log, TEXT("PIESequenceRunner: %s"), *Result.Message);
+	}
+	else
+	{
+		// Warning, not Error: this is an expected/legitimate outcome of a guardrail assertion,
+		// not an engine-level fault. (Error-severity log lines fail UE automation tests outright.)
+		UE_LOG(LogUnrealClaude, Warning, TEXT("PIESequenceRunner: %s"), *Result.Message);
+	}
+}
+
+namespace
+{
+	// Applied IMC names are not reachable through public API (GetAppliedInputContextData is
+	// protected), so instead call out same-named actions that ARE mapped. Duplicate action assets
+	// sharing a short name across plugins are the usual cause of a silently ineffective injection.
+	FString BuildNameCollisionHint(const UInputAction* Action, TConstArrayView<const FEnhancedActionKeyMapping> Mappings)
+	{
+		const FString ShortName = Action->GetName();
+		TSet<FString> Matches;
+		for (const FEnhancedActionKeyMapping& Mapping : Mappings)
+		{
+			const UInputAction* Mapped = Mapping.Action.Get();
+			if (Mapped && Mapped != Action && Mapped->GetName() == ShortName)
+			{
+				Matches.Add(Mapped->GetPathName());
+			}
+		}
+
+		if (Matches.Num() == 0)
+		{
+			return FString();
+		}
+
+		TArray<FString> Sorted = Matches.Array();
+		Sorted.Sort();
+		return FString::Printf(
+			TEXT(" A different asset with the same name IS mapped: %s — check you are injecting the right one."),
+			*FString::Join(Sorted, TEXT(", ")));
+	}
+
+	bool IsActionMapped(const UInputAction* Action, TConstArrayView<const FEnhancedActionKeyMapping> Mappings)
+	{
+		for (const FEnhancedActionKeyMapping& Mapping : Mappings)
+		{
+			if (Mapping.Action.Get() == Action)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+}
+
+void FPIESequenceRunner::CheckActionReachability()
+{
+	UWorld* PIEWorld = GetPIEWorld();
+	if (!PIEWorld) return;
+
+	APlayerController* PC = PIEWorld->GetFirstPlayerController();
+	if (!PC || !PC->GetLocalPlayer()) return;
+
+	UEnhancedInputLocalPlayerSubsystem* InputSubsystem =
+		PC->GetLocalPlayer()->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>();
+	if (!InputSubsystem) return;
+
+	UEnhancedPlayerInput* PlayerInput = InputSubsystem->GetPlayerInput();
+	if (!PlayerInput) return;
+
+	TSet<FString> ActionPathsToCheck;
+	for (const FPIESequenceStep& Step : Steps)
+	{
+		if ((Step.Type == EPIEStepType::Input || Step.Type == EPIEStepType::Hold || Step.Type == EPIEStepType::InputTape)
+			&& !Step.ActionPath.IsEmpty())
+		{
+			ActionPathsToCheck.Add(Step.ActionPath);
+		}
+	}
+	if (ActionPathsToCheck.Num() == 0) return;
+
+	// GetEnhancedActionMappingsView() is the public accessor, but it only exists from 5.8.
+	// On 5.6/5.7 the only equivalent is GetEnhancedActionMappings(), which is protected —
+	// take a base member pointer from a derived scope, where protected access is legal.
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 8
+	const TConstArrayView<const FEnhancedActionKeyMapping> Mappings = PlayerInput->GetEnhancedActionMappingsView();
+#else
+	struct FEnhancedMappingAccessor : public UEnhancedPlayerInput
+	{
+		static auto GetMappingsMember() { return &FEnhancedMappingAccessor::GetEnhancedActionMappings; }
+	};
+	const TConstArrayView<const FEnhancedActionKeyMapping> Mappings =
+		(PlayerInput->*FEnhancedMappingAccessor::GetMappingsMember())();
+#endif
+
+	for (const FString& ActionPath : ActionPathsToCheck)
+	{
+		// Steps referencing this action path were already pre-loaded by MCPTool_GameplayDebug
+		// before StartRunSequence() was called (see ExecuteRunSequence's PreLoadedActions pass);
+		// if it's missing here there's nothing to check a mapping against.
+		TWeakObjectPtr<UInputAction>* PreLoaded = PreLoadedActions.Find(ActionPath);
+		UInputAction* Action = (PreLoaded && PreLoaded->IsValid()) ? PreLoaded->Get() : nullptr;
+		if (!Action || IsActionMapped(Action, Mappings))
+		{
+			continue;
+		}
+
+		FString Warning = FString::Printf(
+			TEXT("action '%s' is not mapped in any applied IMC — injection will very likely have no effect. %d action(s) are currently mapped.%s"),
+			*ActionPath, Mappings.Num(), *BuildNameCollisionHint(Action, Mappings));
+		Warnings.Add(Warning);
+		UE_LOG(LogUnrealClaude, Warning, TEXT("PIESequenceRunner: %s"), *Warning);
+	}
+}
+
 void FPIESequenceRunner::OnSequenceComplete()
 {
 	StopNormalCapture();
@@ -1109,14 +1281,93 @@ void FPIESequenceRunner::OnMaxDurationTimeout()
 		MaxDurationMs, StepsCompleted, Steps.Num()));
 }
 
+namespace
+{
+	// Writes "assertions", "verdict", and "warnings" into Manifest, and returns the failed-assertion
+	// count via OutFailedCount. Split out of WriteManifest to keep that function's line count in check.
+	//
+	// verdict is "unverified" whenever AssertionResults is empty — a sequence with zero expect steps
+	// must never report "pass", since nothing was actually measured (MACH-147).
+	void AppendAssertionsToManifest(
+		const TArray<FPIEAssertionResult>& AssertionResults,
+		const TArray<FString>& Warnings,
+		EPIESequenceState State,
+		const TSharedRef<FJsonObject>& Manifest,
+		int32& OutFailedCount)
+	{
+		OutFailedCount = 0;
+
+		TArray<TSharedPtr<FJsonValue>> AssertionsArray;
+		for (const FPIEAssertionResult& A : AssertionResults)
+		{
+			TSharedPtr<FJsonObject> AObj = MakeShared<FJsonObject>();
+			AObj->SetStringField(TEXT("label"), A.Label);
+			AObj->SetStringField(TEXT("metric"), A.Metric);
+			AObj->SetStringField(TEXT("op"), A.Op);
+			AObj->SetNumberField(TEXT("threshold"), A.Threshold);
+			AObj->SetNumberField(TEXT("measured"), A.Measured);
+			AObj->SetStringField(TEXT("result"), A.bPassed ? TEXT("pass") : TEXT("fail"));
+			AssertionsArray.Add(MakeShared<FJsonValueObject>(AObj));
+
+			if (!A.bPassed)
+			{
+				OutFailedCount++;
+			}
+		}
+		Manifest->SetArrayField(TEXT("assertions"), AssertionsArray);
+		Manifest->SetStringField(TEXT("verdict"), State == EPIESequenceState::Failed
+			? TEXT("fail")
+			: PIESequenceExpect::ComputeVerdict(AssertionResults));
+
+		TArray<TSharedPtr<FJsonValue>> WarningsArray;
+		for (const FString& W : Warnings)
+		{
+			WarningsArray.Add(MakeShared<FJsonValueString>(W));
+		}
+		Manifest->SetArrayField(TEXT("warnings"), WarningsArray);
+	}
+
+	// Appends a summary of failed assertions to BaseError (the sequence-level ErrorMessage, if any),
+	// so that "error: null" only ever appears when the run genuinely had nothing to report.
+	FString BuildManifestErrorSummary(
+		const FString& BaseError,
+		const TArray<FPIEAssertionResult>& AssertionResults,
+		int32 FailedAssertionCount)
+	{
+		if (FailedAssertionCount == 0)
+		{
+			return BaseError;
+		}
+
+		TArray<FString> FailedLabels;
+		for (const FPIEAssertionResult& A : AssertionResults)
+		{
+			if (!A.bPassed)
+			{
+				FailedLabels.Add(A.Label);
+			}
+		}
+
+		FString AssertionSummary = FString::Printf(TEXT("%d assertion(s) failed: %s"),
+			FailedAssertionCount, *FString::Join(FailedLabels, TEXT(", ")));
+
+		return BaseError.IsEmpty() ? AssertionSummary : BaseError + TEXT(" | ") + AssertionSummary;
+	}
+}
+
 void FPIESequenceRunner::WriteManifest()
 {
 	TSharedPtr<FJsonObject> Manifest = MakeShared<FJsonObject>();
 
 	FString Name = FPaths::GetBaseFilename(OutputDir);
 	Manifest->SetStringField(TEXT("name"), Name);
+
+	int32 FailedAssertionCount = 0;
+	AppendAssertionsToManifest(AssertionResults, Warnings, State, Manifest.ToSharedRef(), FailedAssertionCount);
+	const bool bAssertionsFailed = FailedAssertionCount > 0;
+
 	Manifest->SetStringField(TEXT("status"),
-		State == EPIESequenceState::Completed ? TEXT("completed") : TEXT("failed"));
+		(State == EPIESequenceState::Completed && !bAssertionsFailed) ? TEXT("completed") : TEXT("failed"));
 	Manifest->SetNumberField(TEXT("steps_executed"), StepsCompleted);
 	Manifest->SetNumberField(TEXT("total_steps"), Steps.Num());
 	Manifest->SetNumberField(TEXT("duration_s"), EndTime - StartTime);
@@ -1158,13 +1409,15 @@ void FPIESequenceRunner::WriteManifest()
 		DObj->SetStringField(TEXT("event"), D.Event);
 		DObj->SetStringField(TEXT("pos"), FString::Printf(TEXT("%.1f, %.1f, %.1f"), D.PlayerLoc.X, D.PlayerLoc.Y, D.PlayerLoc.Z));
 		DObj->SetStringField(TEXT("rot"), FString::Printf(TEXT("P=%.1f Y=%.1f R=%.1f"), D.PlayerRot.Pitch, D.PlayerRot.Yaw, D.PlayerRot.Roll));
+		DObj->SetStringField(TEXT("ctrl"), FString::Printf(TEXT("P=%.1f Y=%.1f R=%.1f"), D.ControlRot.Pitch, D.ControlRot.Yaw, D.ControlRot.Roll));
 		DiagArray.Add(MakeShared<FJsonValueObject>(DObj));
 	}
 	Manifest->SetArrayField(TEXT("diag"), DiagArray);
 
-	if (!ErrorMessage.IsEmpty())
+	FString ErrorSummary = BuildManifestErrorSummary(ErrorMessage, AssertionResults, FailedAssertionCount);
+	if (!ErrorSummary.IsEmpty())
 	{
-		Manifest->SetStringField(TEXT("error"), ErrorMessage);
+		Manifest->SetStringField(TEXT("error"), ErrorSummary);
 	}
 	else
 	{
@@ -1569,25 +1822,36 @@ void FPIESequenceRunner::LogPlayerState(const TCHAR* Context) const
 	APlayerController* PC = PIEWorld->GetFirstPlayerController();
 	if (!PC) return;
 
+	// Pawn is optional here (e.g. during PIE_READY, before possession) — control rotation
+	// lives on the PlayerController and is worth logging even without a pawn.
 	APawn* Pawn = PC->GetPawn();
-	if (!Pawn) return;
+	FVector Loc = Pawn ? Pawn->GetActorLocation() : FVector::ZeroVector;
+	FRotator Rot = Pawn ? Pawn->GetActorRotation() : FRotator::ZeroRotator;
+	FRotator CtrlRot = PC->GetControlRotation();
+	const double NowTime = PIEWorld->GetTimeSeconds();
 
-	FVector Loc = Pawn->GetActorLocation();
-	FRotator Rot = Pawn->GetActorRotation();
-	FVector Vel = FVector::ZeroVector;
-
-	ACharacter* Char = Cast<ACharacter>(Pawn);
-	if (Char && Char->GetCharacterMovement())
+	// Speed is estimated from the position delta since the previous diag sample, NOT from a
+	// movement component's Velocity: on this project's Mover-driven pawn, LyraCharacterMovementComponent
+	// is deliberately inert (DefaultLandMovementMode=MOVE_None, bAutoActivate=false), so
+	// GetCharacterMovement()->Velocity is structurally always 0.0 and was actively misleading.
+	float SpeedEstimate = 0.f;
+	if (Pawn && DiagLog.Num() > 0)
 	{
-		Vel = Char->GetCharacterMovement()->Velocity;
+		const FDiagLogEntry& Prev = DiagLog.Last();
+		const double DeltaTime = NowTime - Prev.GameTime;
+		if (DeltaTime > KINDA_SMALL_NUMBER)
+		{
+			SpeedEstimate = FVector::Distance(Prev.PlayerLoc, Loc) / static_cast<float>(DeltaTime);
+		}
 	}
 
 	UE_LOG(LogUnrealClaude, Log,
-		TEXT("[PIE-DBG] %s | frame=%llu t=%.3f | pos=(%.1f, %.1f, %.1f) rot=(P=%.1f Y=%.1f R=%.1f) vel=(%.1f, %.1f, %.1f) speed=%.1f"),
-		Context, static_cast<uint64>(GFrameNumber), PIEWorld->GetTimeSeconds(),
+		TEXT("[PIE-DBG] %s | frame=%llu t=%.3f | pos=(%.1f, %.1f, %.1f) rot=(P=%.1f Y=%.1f R=%.1f) ctrl=(P=%.1f Y=%.1f R=%.1f) speed_est=%.1f"),
+		Context, static_cast<uint64>(GFrameNumber), NowTime,
 		Loc.X, Loc.Y, Loc.Z,
 		Rot.Pitch, Rot.Yaw, Rot.Roll,
-		Vel.X, Vel.Y, Vel.Z, Vel.Size());
+		CtrlRot.Pitch, CtrlRot.Yaw, CtrlRot.Roll,
+		SpeedEstimate);
 }
 
 void FPIESequenceRunner::AddDiagEntry(const FString& Event)
@@ -1602,10 +1866,14 @@ void FPIESequenceRunner::AddDiagEntry(const FString& Event)
 		Entry.GameTime = PIEWorld->GetTimeSeconds();
 
 		APlayerController* PC = PIEWorld->GetFirstPlayerController();
-		if (PC && PC->GetPawn())
+		if (PC)
 		{
-			Entry.PlayerLoc = PC->GetPawn()->GetActorLocation();
-			Entry.PlayerRot = PC->GetPawn()->GetActorRotation();
+			Entry.ControlRot = PC->GetControlRotation();
+			if (PC->GetPawn())
+			{
+				Entry.PlayerLoc = PC->GetPawn()->GetActorLocation();
+				Entry.PlayerRot = PC->GetPawn()->GetActorRotation();
+			}
 		}
 	}
 

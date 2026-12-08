@@ -46,6 +46,8 @@
 #include "Tools/MCPTool_MetaSound.h"
 #endif
 #include "Tools/MCPTool_GameFramework.h"
+#include "Tools/MCPTool_ScenePerformance.h"
+#include "Tools/MCPTool_RuntimeProfiler.h"
 
 // Task queue tools
 #include "Tools/MCPTool_TaskSubmit.h"
@@ -170,6 +172,12 @@ void FMCPToolRegistry::RegisterBuiltinTools()
 
 	// Game framework tools
 	RegisterTool(MakeShared<FMCPTool_GameFramework>());
+
+	// Scene performance analysis tools
+	RegisterTool(MakeShared<FMCPTool_ScenePerformance>());
+
+	// Runtime profiler tools
+	RegisterTool(MakeShared<FMCPTool_RuntimeProfiler>());
 
 	// Create and register async task queue tools
 	// Task queue takes a raw pointer since the registry always outlives it
@@ -337,6 +345,16 @@ FMCPToolResult FMCPToolRegistry::ExecuteTool(const FString& ToolName, const TSha
 			Warning += FString::Join(ValidNames, TEXT(", "));
 
 			Result.Message += Warning;
+			if (!Result.Data)
+			{
+				Result.Data = MakeShared<FJsonObject>();
+			}
+			TArray<TSharedPtr<FJsonValue>> IgnoredParams;
+			for (const FString& Name : UnknownParams)
+			{
+				IgnoredParams.Add(MakeShared<FJsonValueString>(Name));
+			}
+			Result.Data->SetArrayField(TEXT("ignored_params"), MoveTemp(IgnoredParams));
 			UE_LOG(LogUnrealClaude, Warning, TEXT("Tool '%s': unknown params: %s"),
 				*ToolName, *FString::Join(UnknownParams, TEXT(", ")));
 		}

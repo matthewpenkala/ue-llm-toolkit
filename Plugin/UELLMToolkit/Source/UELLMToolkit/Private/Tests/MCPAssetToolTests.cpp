@@ -13,6 +13,7 @@
 #include "MCP/Tools/MCPTool_AssetReferencers.h"
 #include "Dom/JsonObject.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "Misc/PackageName.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -20,7 +21,7 @@
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FMCPTool_AssetSearch_SearchAllInGame,
-	"UnrealClaude.MCP.Tools.AssetSearch.SearchAllInGame",
+	"UELLMToolkit.MCP.Tools.AssetSearch.SearchAllInGame",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
 )
 
@@ -54,7 +55,7 @@ bool FMCPTool_AssetSearch_SearchAllInGame::RunTest(const FString& Parameters)
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FMCPTool_AssetSearch_SearchWithClassFilter,
-	"UnrealClaude.MCP.Tools.AssetSearch.SearchWithClassFilter",
+	"UELLMToolkit.MCP.Tools.AssetSearch.SearchWithClassFilter",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
 )
 
@@ -87,7 +88,7 @@ bool FMCPTool_AssetSearch_SearchWithClassFilter::RunTest(const FString& Paramete
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FMCPTool_AssetSearch_SearchWithNamePattern,
-	"UnrealClaude.MCP.Tools.AssetSearch.SearchWithNamePattern",
+	"UELLMToolkit.MCP.Tools.AssetSearch.SearchWithNamePattern",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
 )
 
@@ -113,7 +114,7 @@ bool FMCPTool_AssetSearch_SearchWithNamePattern::RunTest(const FString& Paramete
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FMCPTool_AssetSearch_Pagination,
-	"UnrealClaude.MCP.Tools.AssetSearch.Pagination",
+	"UELLMToolkit.MCP.Tools.AssetSearch.Pagination",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
 )
 
@@ -162,7 +163,7 @@ bool FMCPTool_AssetSearch_Pagination::RunTest(const FString& Parameters)
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FMCPTool_AssetSearch_LimitBounds,
-	"UnrealClaude.MCP.Tools.AssetSearch.LimitBounds",
+	"UELLMToolkit.MCP.Tools.AssetSearch.LimitBounds",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
 )
 
@@ -208,7 +209,7 @@ bool FMCPTool_AssetSearch_LimitBounds::RunTest(const FString& Parameters)
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FMCPTool_AssetSearch_NonExistentPath,
-	"UnrealClaude.MCP.Tools.AssetSearch.NonExistentPath",
+	"UELLMToolkit.MCP.Tools.AssetSearch.NonExistentPath",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
 )
 
@@ -242,7 +243,7 @@ bool FMCPTool_AssetSearch_NonExistentPath::RunTest(const FString& Parameters)
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FMCPTool_AssetDependencies_NonExistentAsset,
-	"UnrealClaude.MCP.Tools.AssetDependencies.NonExistentAsset",
+	"UELLMToolkit.MCP.Tools.AssetDependencies.NonExistentAsset",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
 )
 
@@ -280,7 +281,7 @@ bool FMCPTool_AssetDependencies_NonExistentAsset::RunTest(const FString& Paramet
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FMCPTool_AssetDependencies_IncludeSoftReferences,
-	"UnrealClaude.MCP.Tools.AssetDependencies.IncludeSoftReferences",
+	"UELLMToolkit.MCP.Tools.AssetDependencies.IncludeSoftReferences",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
 )
 
@@ -307,7 +308,7 @@ bool FMCPTool_AssetDependencies_IncludeSoftReferences::RunTest(const FString& Pa
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FMCPTool_AssetDependencies_PathValidation,
-	"UnrealClaude.MCP.Tools.AssetDependencies.PathValidation",
+	"UELLMToolkit.MCP.Tools.AssetDependencies.PathValidation",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
 )
 
@@ -336,7 +337,7 @@ bool FMCPTool_AssetDependencies_PathValidation::RunTest(const FString& Parameter
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FMCPTool_AssetReferencers_NonExistentAsset,
-	"UnrealClaude.MCP.Tools.AssetReferencers.NonExistentAsset",
+	"UELLMToolkit.MCP.Tools.AssetReferencers.NonExistentAsset",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
 )
 
@@ -374,7 +375,7 @@ bool FMCPTool_AssetReferencers_NonExistentAsset::RunTest(const FString& Paramete
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FMCPTool_AssetReferencers_PathValidation,
-	"UnrealClaude.MCP.Tools.AssetReferencers.PathValidation",
+	"UELLMToolkit.MCP.Tools.AssetReferencers.PathValidation",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
 )
 
@@ -403,7 +404,7 @@ bool FMCPTool_AssetReferencers_PathValidation::RunTest(const FString& Parameters
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FMCPTool_AssetSearch_ResponseFormat,
-	"UnrealClaude.MCP.Tools.AssetSearch.ResponseFormat",
+	"UELLMToolkit.MCP.Tools.AssetSearch.ResponseFormat",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
 )
 
@@ -447,7 +448,7 @@ bool FMCPTool_AssetSearch_ResponseFormat::RunTest(const FString& Parameters)
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FMCPTool_Assets_ToolAnnotationsCorrect,
-	"UnrealClaude.MCP.Tools.Assets.ToolAnnotationsCorrect",
+	"UELLMToolkit.MCP.Tools.Assets.ToolAnnotationsCorrect",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
 )
 
@@ -478,7 +479,7 @@ bool FMCPTool_Assets_ToolAnnotationsCorrect::RunTest(const FString& Parameters)
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FMCPTool_AssetSearch_ClassNameResolution,
-	"UnrealClaude.MCP.Tools.AssetSearch.ClassNameResolution",
+	"UELLMToolkit.MCP.Tools.AssetSearch.ClassNameResolution",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
 )
 
@@ -507,6 +508,148 @@ bool FMCPTool_AssetSearch_ClassNameResolution::RunTest(const FString& Parameters
 
 		FMCPToolResult Result = Tool->Execute(Params);
 		TestTrue("Full class path should work", Result.bSuccess);
+	}
+
+	return true;
+}
+
+// ===== List Assets Folder Path Parameter Tests (END-174) =====
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FMCPTool_Asset_ListAssetsFolderPathFiltering,
+	"UELLMToolkit.MCP.Tools.Asset.ListAssetsFolderPathFiltering",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
+)
+
+bool FMCPTool_Asset_ListAssetsFolderPathFiltering::RunTest(const FString& Parameters)
+{
+	FMCPToolRegistry Registry;
+	IMCPTool* Tool = Registry.FindTool(TEXT("asset"));
+	TestNotNull("Tool should exist", Tool);
+	if (!Tool) return false;
+
+	// folder_path is the canonical parameter and must actually narrow the result set.
+	//
+	// Asserting only that results start with /Game would be vacuous: the regression this
+	// pins (folder_path silently ignored) FALLS BACK to /Game, so such a test passes just
+	// as happily when the parameter does nothing. So discover a real sub-folder from the
+	// project's own content and assert every result sits under it. Derived at runtime
+	// rather than hardcoded because this plugin ships to more than one project.
+	{
+		FString SubFolder;
+		{
+			TSharedRef<FJsonObject> SeedParams = MakeShared<FJsonObject>();
+			SeedParams->SetStringField(TEXT("operation"), TEXT("list_assets"));
+			SeedParams->SetStringField(TEXT("folder_path"), TEXT("/Game"));
+			SeedParams->SetBoolField(TEXT("recursive"), true);
+			SeedParams->SetNumberField(TEXT("limit"), 50);
+
+			FMCPToolResult SeedResult = Tool->Execute(SeedParams);
+			TestTrue("list_assets with folder_path should succeed", SeedResult.bSuccess);
+
+			const TArray<TSharedPtr<FJsonValue>>* SeedAssets = nullptr;
+			if (SeedResult.Data.IsValid() && SeedResult.Data->TryGetArrayField(TEXT("assets"), SeedAssets))
+			{
+				for (const TSharedPtr<FJsonValue>& AssetVal : *SeedAssets)
+				{
+					const TSharedPtr<FJsonObject> AssetObj = AssetVal->AsObject();
+					if (!AssetObj.IsValid())
+					{
+						continue;
+					}
+
+					// Package is /Game/A/B/Asset; its long package path is /Game/A/B.
+					const FString Candidate = FPackageName::GetLongPackagePath(
+						AssetObj->GetStringField(TEXT("package")));
+
+					// Anything deeper than /Game itself will do.
+					if (Candidate.StartsWith(TEXT("/Game/")))
+					{
+						SubFolder = Candidate;
+						break;
+					}
+				}
+			}
+		}
+
+		// A project with no sub-folders at all cannot exercise the filter; skip rather
+		// than assert, so this stays meaningful in whichever project it runs.
+		if (SubFolder.IsEmpty())
+		{
+			AddInfo(TEXT("No sub-folder found under /Game — skipping the narrowing check."));
+		}
+		else
+		{
+			TSharedRef<FJsonObject> Params = MakeShared<FJsonObject>();
+			Params->SetStringField(TEXT("operation"), TEXT("list_assets"));
+			Params->SetStringField(TEXT("folder_path"), SubFolder);
+			Params->SetBoolField(TEXT("recursive"), true);
+			Params->SetNumberField(TEXT("limit"), 50);
+
+			FMCPToolResult Result = Tool->Execute(Params);
+			TestTrue("list_assets on a sub-folder should succeed", Result.bSuccess);
+
+			if (Result.Data.IsValid())
+			{
+				const TArray<TSharedPtr<FJsonValue>>* Assets = nullptr;
+				if (Result.Data->TryGetArrayField(TEXT("assets"), Assets))
+				{
+					TestTrue(
+						*FString::Printf(TEXT("Sub-folder '%s' should contain at least one asset"), *SubFolder),
+						Assets->Num() > 0);
+
+					for (const TSharedPtr<FJsonValue>& AssetVal : *Assets)
+					{
+						const TSharedPtr<FJsonObject> AssetObj = AssetVal->AsObject();
+						if (AssetObj.IsValid())
+						{
+							const FString Path = AssetObj->GetStringField(TEXT("path"));
+							TestTrue(
+								*FString::Printf(TEXT("Asset path '%s' should sit under '%s'"), *Path, *SubFolder),
+								Path.StartsWith(SubFolder));
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// 'directory' is a deprecated alias and must still resolve when folder_path is absent
+	{
+		TSharedRef<FJsonObject> Params = MakeShared<FJsonObject>();
+		Params->SetStringField(TEXT("operation"), TEXT("list_assets"));
+		Params->SetStringField(TEXT("directory"), TEXT("/Game"));
+		Params->SetBoolField(TEXT("recursive"), true);
+		Params->SetNumberField(TEXT("limit"), 50);
+
+		FMCPToolResult Result = Tool->Execute(Params);
+		TestTrue("list_assets with deprecated 'directory' alias should succeed", Result.bSuccess);
+
+		if (Result.Data.IsValid())
+		{
+			FString ResolvedFolder;
+			TestTrue("Result should carry resolved folder_path",
+				Result.Data->TryGetStringField(TEXT("folder_path"), ResolvedFolder));
+			TestEqual("directory alias should resolve to /Game", ResolvedFolder, FString(TEXT("/Game")));
+		}
+	}
+
+	// A trailing slash must not defeat the exact-match GetAssetsByPath lookup
+	{
+		TSharedRef<FJsonObject> Params = MakeShared<FJsonObject>();
+		Params->SetStringField(TEXT("operation"), TEXT("list_assets"));
+		Params->SetStringField(TEXT("folder_path"), TEXT("/Game/"));
+		Params->SetBoolField(TEXT("recursive"), true);
+		Params->SetNumberField(TEXT("limit"), 50);
+
+		FMCPToolResult Result = Tool->Execute(Params);
+		TestTrue("list_assets with trailing slash should succeed", Result.bSuccess);
+
+		if (Result.Data.IsValid())
+		{
+			int32 TotalFound = Result.Data->GetIntegerField(TEXT("total_found"));
+			TestTrue("Trailing-slash folder_path should still find assets under /Game", TotalFound > 0);
+		}
 	}
 
 	return true;
