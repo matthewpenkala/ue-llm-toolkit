@@ -21,6 +21,7 @@ struct FProfileSample
     FVector CameraLocation = FVector::ZeroVector;
     FRotator CameraRotation = FRotator::ZeroRotator;
     FMatrix ViewProjectionMatrix = FMatrix::Identity;
+    bool bHasViewProjection = false;
     FString SubLevelName;
     double TimestampSeconds = 0.0;
 };
@@ -53,8 +54,8 @@ struct FSpikeCluster
     double TimeEndSeconds = 0.0;
     FVector Location = FVector::ZeroVector;
     float AvgFrameTimeMs = 0.0f;
-    int32 TotalDrawCalls = 0;
-    int32 TotalTrianglesInFrustum = 0;
+    int64 TotalDrawCalls = 0;
+    int64 TotalTrianglesInFrustum = 0;
     TArray<FSpikeActor> ActorsInFrustum;
     TArray<FSpikeActor> ShadowCastersBehindCamera;
     FString DeltaFromSmooth;
@@ -119,7 +120,6 @@ private:
     float IntervalSeconds = 0.2f;
     FTSTicker::FDelegateHandle TickerHandle;
     FDelegateHandle EndPIEHandle;
-    double LastSampleTime = 0.0;
     FProfileSession CurrentSession;
     TSharedPtr<FProfileAnalysis> LastAnalysis;
     TWeakObjectPtr<UWorld> CachedPIEWorld;

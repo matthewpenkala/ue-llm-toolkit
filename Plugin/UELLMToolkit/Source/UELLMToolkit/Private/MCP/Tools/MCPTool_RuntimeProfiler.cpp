@@ -28,6 +28,7 @@ FMCPToolResult FMCPTool_RuntimeProfiler::Execute(const TSharedRef<FJsonObject>& 
     static const TMap<FString, FString> OpAliases = {
         {TEXT("start"), TEXT("start_profiling")},
         {TEXT("profile"), TEXT("start_profiling")},
+        {TEXT("stop"), TEXT("stop_profiling")},
         {TEXT("status"), TEXT("get_status")},
         {TEXT("results"), TEXT("get_results")},
         {TEXT("report"), TEXT("get_results")}
@@ -37,6 +38,15 @@ FMCPToolResult FMCPTool_RuntimeProfiler::Execute(const TSharedRef<FJsonObject>& 
     if (Operation == TEXT("start_profiling"))
     {
         return HandleStartProfiling(Params);
+    }
+    else if (Operation == TEXT("stop_profiling"))
+    {
+        if (!Profiler->IsActive())
+        {
+            return FMCPToolResult::Error(TEXT("No active profiling session."));
+        }
+        Profiler->Stop();
+        return HandleGetStatus(Params);
     }
     else if (Operation == TEXT("get_status"))
     {
@@ -48,7 +58,7 @@ FMCPToolResult FMCPTool_RuntimeProfiler::Execute(const TSharedRef<FJsonObject>& 
     }
 
     return UnknownOperationError(Operation,
-        {TEXT("start_profiling"), TEXT("get_status"), TEXT("get_results")});
+        {TEXT("start_profiling"), TEXT("stop_profiling"), TEXT("get_status"), TEXT("get_results")});
 }
 
 FMCPToolResult FMCPTool_RuntimeProfiler::HandleStartProfiling(const TSharedRef<FJsonObject>& Params)
@@ -56,12 +66,21 @@ FMCPToolResult FMCPTool_RuntimeProfiler::HandleStartProfiling(const TSharedRef<F
     if (Profiler->IsActive())
     {
         return FMCPToolResult::Error(
-            TEXT("Profiling session already active. Stop PIE to end the current session."));
+            TEXT("Profiling session already active. Use stop_profiling or end PIE to finish it."));
     }
 
     float IntervalMs = ExtractOptionalNumber<float>(Params, TEXT("interval_ms"), 200.0f);
     FString TargetDevice = ExtractOptionalString(Params, TEXT("target_device"), TEXT("pc_high"));
     float SpikeThreshold = ExtractOptionalNumber<float>(Params, TEXT("spike_threshold"), 2.0f);
+
+    if (!FMath::IsFinite(IntervalMs) || IntervalMs < 50.0f || IntervalMs > 60000.0f)
+    {
+        return FMCPToolResult::Error(TEXT("interval_ms must be between 50 and 60000."));
+    }
+    if (!FMath::IsFinite(SpikeThreshold) || SpikeThreshold <= 1.0f)
+    {
+        return FMCPToolResult::Error(TEXT("spike_threshold must be greater than 1."));
+    }
 
     FDeviceBudget Budget = FDeviceBudget::Get(TargetDevice);
     FString DeviceWarning;
@@ -126,7 +145,7 @@ FMCPToolResult FMCPTool_RuntimeProfiler::HandleGetResults(const TSharedRef<FJson
     if (Profiler->IsActive())
     {
         return FMCPToolResult::Error(
-            TEXT("Profiling in progress. Stop PIE first to generate results."));
+            TEXT("Profiling in progress. Use stop_profiling or end PIE to generate results."));
     }
 
     const FProfileAnalysis* Analysis = Profiler->GetLastAnalysis();

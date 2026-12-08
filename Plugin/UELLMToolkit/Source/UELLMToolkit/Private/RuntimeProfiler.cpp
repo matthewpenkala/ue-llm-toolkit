@@ -1,13 +1,20 @@
 // Copyright Natali Caggiano. All Rights Reserved.
 
 #include "RuntimeProfiler.h"
+#include "ConvexVolume.h"
 #include "SceneAnalyzer.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
+#include "Engine/LocalPlayer.h"
+#include "Engine/Level.h"
+#include "DynamicRHI.h"
+#include "RenderTimer.h"
+#include "SceneView.h"
 #include "Editor.h"
 #include "HAL/FileManager.h"
-#include "HAL/PlatformMemory.h"
+#include "HAL/PlatformProcess.h"
+#include "Misc/Guid.h"
 #include "Misc/App.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -78,13 +85,15 @@ bool FRuntimeProfiler::Start(float InIntervalMs, const FString& InTargetDevice, 
     }
 
     CurrentSession = FProfileSession();
+    LastAnalysis.Reset();
+    CachedPIEWorld.Reset();
     CurrentSession.TargetDevice = InTargetDevice;
     CurrentSession.SpikeThreshold = InSpikeThreshold;
     IntervalSeconds = FMath::Max(InIntervalMs / 1000.0f, 0.05f); // Minimum 50ms
 
     // Try to find PIE world
     UWorld* PIEWorld = nullptr;
-    if (GEditor && GEditor->IsPlaySessionInProgress())
+    if (GEngine && GEditor && GEditor->IsPlaySessionInProgress())
     {
         for (const FWorldContext& Context : GEngine->GetWorldContexts())
         {
@@ -107,14 +116,7 @@ bool FRuntimeProfiler::Start(float InIntervalMs, const FString& InTargetDevice, 
 
     // Hook ticker
     CurrentSession.StartTimeSeconds = FPlatformTime::Seconds();
-    LastSampleTime = 0.0;
     bIsActive = true;
-
-    // Enable stat unit for accurate per-thread timing
-    if (GEngine)
-    {
-        GEngine->Exec(nullptr, TEXT("stat unit"));
-    }
 
     TickerHandle = FTSTicker::GetCoreTicker().AddTicker(
         FTickerDelegate::CreateRaw(this, &FRuntimeProfiler::TickSample),
@@ -154,13 +156,8 @@ void FRuntimeProfiler::Stop()
         CurrentSession.Samples.Num(),
         CurrentSession.EndTimeSeconds - CurrentSession.StartTimeSeconds);
 
-    // Disable stat unit
-    if (GEngine)
-    {
-        GEngine->Exec(nullptr, TEXT("stat unit"));
-    }
-
     ProcessResults();
+    CachedPIEWorld.Reset();
 }
 
 int32 FRuntimeProfiler::GetSampleCount() const
@@ -195,7 +192,7 @@ bool FRuntimeProfiler::TickSample(float /*DeltaTime*/)
 
     // Find PIE world if not cached
     UWorld* PIEWorld = CachedPIEWorld.Get();
-    if (!PIEWorld)
+    if (!PIEWorld && GEngine)
     {
         for (const FWorldContext& Context : GEngine->GetWorldContexts())
         {
@@ -217,8 +214,13 @@ bool FRuntimeProfiler::TickSample(float /*DeltaTime*/)
     FProfileSample Sample = CaptureSample(PIEWorld);
     Sample.TimestampSeconds = FPlatformTime::Seconds() - CurrentSession.StartTimeSeconds;
     CurrentSession.Samples.Add(MoveTemp(Sample));
+    if (CurrentSession.Samples.Num() >= 36000)
+    {
+        Stop();
+        return false;
+    }
 
-    return true; // Keep ticking
+    return true;
 }
 
 // ============================================================
@@ -251,12 +253,12 @@ void FRuntimeProfiler::ProcessResults()
     ComputeSummary(CurrentSession, *LastAnalysis);
 
     // Pass 2: Spike detection with spatial correlation
-    UWorld* EditorWorld = nullptr;
-    if (GEditor)
+    UWorld* SceneWorld = CachedPIEWorld.Get();
+    if (!SceneWorld && GEditor)
     {
-        EditorWorld = GEditor->GetEditorWorldContext().World();
+        SceneWorld = GEditor->GetEditorWorldContext().World();
     }
-    DetectSpikes(CurrentSession, EditorWorld, *LastAnalysis);
+    DetectSpikes(CurrentSession, SceneWorld, *LastAnalysis);
 
     // Pass 3: Recommendations
     FDeviceBudget Budget = FDeviceBudget::Get(CurrentSession.TargetDevice);
@@ -277,32 +279,26 @@ FProfileSample FRuntimeProfiler::CaptureSample(UWorld* PIEWorld) const
 {
     FProfileSample Sample;
 
-    // Frame timing — FApp::GetDeltaTime() always works
-    float DeltaSeconds = FApp::GetDeltaTime();
-    Sample.FrameTimeMs = DeltaSeconds * 1000.0f;
+    constexpr float BytesPerMiB = 1024.0f * 1024.0f;
+    Sample.FrameTimeMs = static_cast<float>(FApp::GetDeltaTime() * 1000.0);
+    Sample.GameThreadMs = FPlatformTime::ToMilliseconds(GGameThreadTime);
+    Sample.RenderThreadMs = FPlatformTime::ToMilliseconds(GRenderThreadTime);
 
-    // Thread times via FStatUnitData (populated after stat unit is enabled)
-    UGameViewportClient* Viewport = PIEWorld ? PIEWorld->GetGameViewport() : nullptr;
-    if (Viewport)
+    if (GDynamicRHI)
     {
-        const FStatUnitData* StatData = Viewport->GetStatUnitData();
-        if (StatData && StatData->RawFrameTime > 0.0f)
-        {
-            // Use more accurate stat unit data when available
-            Sample.FrameTimeMs    = StatData->RawFrameTime;
-            Sample.GameThreadMs   = StatData->RawGameThreadTime;
-            Sample.RenderThreadMs = StatData->RawRenderThreadTime;
-            Sample.GPUTimeMs      = StatData->RawGPUFrameTime[0];
-        }
+        Sample.GPUTimeMs = FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles());
+        Sample.DrawCalls = GNumDrawCallsRHI[0];
+        Sample.TrianglesRendered = GNumPrimitivesDrawnRHI[0];
+        FTextureMemoryStats TextureStats;
+        RHIGetTextureMemoryStats(TextureStats);
+        Sample.TexturePoolUsedMB = static_cast<float>(TextureStats.StreamingMemorySize) / BytesPerMiB;
     }
 
-    // Draw calls and triangles from RHI globals (arrays indexed by GPU in UE 5.7)
-    Sample.DrawCalls = GNumDrawCallsRHI[0];
-    Sample.TrianglesRendered = GNumPrimitivesDrawnRHI[0];
-
-    // Memory
-    FPlatformMemoryStats MemStats = FPlatformMemory::GetStats();
-    Sample.MemoryUsedMB = static_cast<float>(MemStats.UsedPhysical) / (1024.0f * 1024.0f);
+    SIZE_T ProcessMemory = 0;
+    if (FPlatformProcess::GetApplicationMemoryUsage(FPlatformProcess::GetCurrentProcessId(), &ProcessMemory))
+    {
+        Sample.MemoryUsedMB = static_cast<float>(ProcessMemory) / BytesPerMiB;
+    }
 
     // Player and camera position
     APlayerController* PC = PIEWorld ? PIEWorld->GetFirstPlayerController() : nullptr;
@@ -318,6 +314,15 @@ FProfileSample FRuntimeProfiler::CaptureSample(UWorld* PIEWorld) const
         PC->GetPlayerViewPoint(ViewLoc, ViewRot);
         Sample.CameraLocation = ViewLoc;
         Sample.CameraRotation = ViewRot;
+        const UGameViewportClient* ViewportClient = PIEWorld->GetGameViewport();
+        const ULocalPlayer* LocalPlayer = PC->GetLocalPlayer();
+        FSceneViewProjectionData Projection;
+        if (LocalPlayer && ViewportClient && ViewportClient->Viewport
+            && LocalPlayer->GetProjectionData(ViewportClient->Viewport, Projection))
+        {
+            Sample.ViewProjectionMatrix = Projection.ComputeViewProjectionMatrix();
+            Sample.bHasViewProjection = true;
+        }
     }
 
     // Sublevel tracking
@@ -461,27 +466,13 @@ TSharedPtr<FJsonObject> FRuntimeProfiler::AnalysisToJson(const FProfileAnalysis&
 
 FString FRuntimeProfiler::WriteResultsToDisk(const FProfileSession& Session, const FProfileAnalysis& Analysis)
 {
-    // Create output directory with timestamp
-    FString Timestamp = FDateTime::Now().ToString(TEXT("%Y-%m-%d_%H%M%S"));
-    FString OutputDir = FPaths::Combine(
-        FPaths::ProjectSavedDir(), TEXT("Profiling"), TEXT("RuntimeProfiler"), Timestamp);
-    IFileManager::Get().MakeDirectory(*OutputDir, true);
-
-    // Write manifest.json
+    const FString Timestamp = FDateTime::UtcNow().ToString(TEXT("%Y-%m-%d_%H%M%S"));
+    const FString RunName = Timestamp + TEXT("_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    const FString OutputDir = FPaths::ConvertRelativePathToFull(FPaths::Combine(
+        FPaths::ProjectSavedDir(), TEXT("Profiling"), TEXT("RuntimeProfiler"), RunName));
+    if (!IFileManager::Get().MakeDirectory(*OutputDir, true))
     {
-        TSharedPtr<FJsonObject> Manifest = MakeShared<FJsonObject>();
-        Manifest->SetStringField(TEXT("feature"),      TEXT("runtime-performance-analyzer"));
-        Manifest->SetStringField(TEXT("timestamp"),    Timestamp);
-        Manifest->SetStringField(TEXT("level"),        Session.LevelName);
-        Manifest->SetStringField(TEXT("target_device"), Session.TargetDevice);
-        Manifest->SetNumberField(TEXT("sample_count"), Session.Samples.Num());
-        Manifest->SetNumberField(TEXT("duration_s"),   Analysis.DurationSeconds);
-        Manifest->SetNumberField(TEXT("spike_count"),  Analysis.Spikes.Num());
-
-        FString ManifestStr;
-        TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&ManifestStr);
-        FJsonSerializer::Serialize(Manifest.ToSharedRef(), Writer);
-        FFileHelper::SaveStringToFile(ManifestStr, *FPaths::Combine(OutputDir, TEXT("manifest.json")));
+        return FString();
     }
 
     // Write summary.json (full analysis with spike breakdowns)
@@ -489,8 +480,12 @@ FString FRuntimeProfiler::WriteResultsToDisk(const FProfileSession& Session, con
         TSharedPtr<FJsonObject> SummaryJson = AnalysisToJson(Analysis, true);
         FString SummaryStr;
         TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&SummaryStr);
-        FJsonSerializer::Serialize(SummaryJson.ToSharedRef(), Writer);
-        FFileHelper::SaveStringToFile(SummaryStr, *FPaths::Combine(OutputDir, TEXT("summary.json")));
+        if (!FJsonSerializer::Serialize(SummaryJson.ToSharedRef(), Writer)
+            || !FFileHelper::SaveStringToFile(SummaryStr, *FPaths::Combine(OutputDir, TEXT("summary.json"))))
+        {
+            UE_LOG(LogTemp, Warning, TEXT("[RuntimeProfiler] Failed to write summary.json in %s"), *OutputDir);
+            return FString();
+        }
     }
 
     // Write session.json (raw time-series data)
@@ -522,8 +517,33 @@ FString FRuntimeProfiler::WriteResultsToDisk(const FProfileSession& Session, con
 
         FString SessionStr;
         TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&SessionStr);
-        FJsonSerializer::Serialize(SessionJson.ToSharedRef(), Writer);
-        FFileHelper::SaveStringToFile(SessionStr, *FPaths::Combine(OutputDir, TEXT("session.json")));
+        if (!FJsonSerializer::Serialize(SessionJson.ToSharedRef(), Writer)
+            || !FFileHelper::SaveStringToFile(SessionStr, *FPaths::Combine(OutputDir, TEXT("session.json"))))
+        {
+            UE_LOG(LogTemp, Warning, TEXT("[RuntimeProfiler] Failed to write session.json in %s"), *OutputDir);
+            return FString();
+        }
+    }
+
+    // Publish the manifest only after both result files are written.
+    {
+        TSharedPtr<FJsonObject> Manifest = MakeShared<FJsonObject>();
+        Manifest->SetStringField(TEXT("feature"),      TEXT("runtime-performance-analyzer"));
+        Manifest->SetStringField(TEXT("timestamp"),    Timestamp);
+        Manifest->SetStringField(TEXT("level"),        Session.LevelName);
+        Manifest->SetStringField(TEXT("target_device"), Session.TargetDevice);
+        Manifest->SetNumberField(TEXT("sample_count"), Session.Samples.Num());
+        Manifest->SetNumberField(TEXT("duration_s"),   Analysis.DurationSeconds);
+        Manifest->SetNumberField(TEXT("spike_count"),  Analysis.Spikes.Num());
+
+        FString ManifestStr;
+        TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&ManifestStr);
+        if (!FJsonSerializer::Serialize(Manifest.ToSharedRef(), Writer)
+            || !FFileHelper::SaveStringToFile(ManifestStr, *FPaths::Combine(OutputDir, TEXT("manifest.json"))))
+        {
+            UE_LOG(LogTemp, Warning, TEXT("[RuntimeProfiler] Failed to write manifest.json in %s"), *OutputDir);
+            return FString();
+        }
     }
 
     return OutputDir;
@@ -564,7 +584,11 @@ void FRuntimeProfiler::ComputeSummary(const FProfileSession& Session, FProfileAn
     FMetricSummary RenderSummary = FMetricSummary::Compute(RenderTimes);
     FMetricSummary GPUSummary    = FMetricSummary::Compute(GPUTimes);
 
-    if (GPUSummary.Avg >= GameSummary.Avg && GPUSummary.Avg >= RenderSummary.Avg)
+    if (GPUSummary.Avg <= 0.0f && RenderSummary.Avg <= 0.0f && GameSummary.Avg <= 0.0f)
+    {
+        OutAnalysis.BottleneckThread = TEXT("unknown");
+    }
+    else if (GPUSummary.Avg >= GameSummary.Avg && GPUSummary.Avg >= RenderSummary.Avg)
     {
         OutAnalysis.BottleneckThread = TEXT("gpu");
     }
@@ -598,29 +622,15 @@ void FRuntimeProfiler::ComputeSummary(const FProfileSession& Session, FProfileAn
 
 void FRuntimeProfiler::CorrelateWithScene(const FProfileSample& Sample, UWorld* World, FSpikeCluster& OutCluster)
 {
-    if (!World)
+    if (!World || !Sample.bHasViewProjection)
     {
         return;
     }
 
-    // Build a view matrix from camera location/rotation
-    FVector CamPos = Sample.CameraLocation;
-    FRotationMatrix RotMat(Sample.CameraRotation);
-    FVector Forward = RotMat.GetScaledAxis(EAxis::X);
-    FVector Up      = RotMat.GetScaledAxis(EAxis::Z);
-
-    FMatrix ViewMatrix = FLookAtMatrix(CamPos, CamPos + Forward, Up);
-
-    // 90-degree FOV, 16:9 aspect ratio, reversed-Z projection
-    const float HalfFOVRad = FMath::DegreesToRadians(45.0f); // half of 90
-    const float AspectRatio = 16.0f / 9.0f;
-    const float NearPlane   = 10.0f;
-    FMatrix ProjMatrix = FReversedZPerspectiveMatrix(HalfFOVRad, AspectRatio, 1.0f, NearPlane);
-
-    FMatrix ViewProjMatrix = ViewMatrix * ProjMatrix;
-
+    const FVector CamPos = Sample.CameraLocation;
+    const FVector Forward = Sample.CameraRotation.Vector();
     FConvexVolume ViewFrustum;
-    GetViewFrustumBounds(ViewFrustum, ViewProjMatrix, false);
+    GetViewFrustumBounds(ViewFrustum, Sample.ViewProjectionMatrix, false);
 
     TArray<FSpikeActor> CandidateActors;
 
@@ -705,7 +715,7 @@ void FRuntimeProfiler::CorrelateWithScene(const FProfileSample& Sample, UWorld* 
     OutCluster.ActorsInFrustum = MoveTemp(CandidateActors);
 
     // Accumulate triangle count from frustum actors
-    int32 FrustumTris = 0;
+    int64 FrustumTris = 0;
     for (const FSpikeActor& SA : OutCluster.ActorsInFrustum)
     {
         FrustumTris += SA.TriangleCount;
@@ -715,6 +725,7 @@ void FRuntimeProfiler::CorrelateWithScene(const FProfileSample& Sample, UWorld* 
 
 void FRuntimeProfiler::DetectSpikes(const FProfileSession& Session, UWorld* World, FProfileAnalysis& OutAnalysis)
 {
+    constexpr int32 MaxSceneCorrelations = 32;
     const int32 NumSamples = Session.Samples.Num();
     if (NumSamples == 0)
     {
@@ -757,7 +768,7 @@ void FRuntimeProfiler::DetectSpikes(const FProfileSession& Session, UWorld* Worl
 
         // Compute average frame time and total draw calls across the cluster
         double SumFrameTime = 0.0;
-        int32  SumDrawCalls = 0;
+        int64  SumDrawCalls = 0;
         for (int32 j = ClusterStart; j <= ClusterEnd; ++j)
         {
             SumFrameTime += Session.Samples[j].FrameTimeMs;
@@ -787,7 +798,7 @@ void FRuntimeProfiler::DetectSpikes(const FProfileSession& Session, UWorld* Worl
         }
 
         // Frustum correlation (only when World is available)
-        if (World)
+        if (World && OutAnalysis.Spikes.Num() < MaxSceneCorrelations)
         {
             CorrelateWithScene(Session.Samples[MidIndex], World, Cluster);
         }
@@ -833,10 +844,10 @@ void FRuntimeProfiler::GenerateRecommendations(FProfileAnalysis& OutAnalysis, co
                 {
                     OutAnalysis.Recommendations.Add(FString::Printf(
                         TEXT("Consider material instancing for '%s' near (%s): %d materials contribute "
-                             "to %d total draw calls during spike. Merging or instancing materials "
+                             "to %lld total draw calls during spike. Merging or instancing materials "
                              "reduces draw call overhead."),
                         *Actor.ActorName, *LocationStr,
-                        Actor.MaterialCount, Spike.TotalDrawCalls));
+                        Actor.MaterialCount, static_cast<long long>(Spike.TotalDrawCalls)));
                     break; // One recommendation per spike for this category is enough
                 }
             }

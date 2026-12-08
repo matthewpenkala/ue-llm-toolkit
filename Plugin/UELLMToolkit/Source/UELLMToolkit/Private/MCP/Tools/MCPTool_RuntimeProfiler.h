@@ -21,14 +21,15 @@ public:
             "Profile runtime performance during PIE gameplay.\n\n"
             "Operations:\n"
             "- 'start_profiling': Begin collecting performance metrics. Attaches to running PIE "
-            "or starts PIE if not running. Profiling auto-stops when PIE ends.\n"
+            "or waits for the next PIE session. Profiling stops at PIE end or 36000 samples.\n"
+            "- 'stop_profiling': End sampling and analyze the current results.\n"
             "- 'get_status': Check if profiling is active, duration, and sample count.\n"
             "- 'get_results': Retrieve the last profiling session's analysis — summary stats, "
-            "spike detection with frustum-based spatial correlation, and actionable recommendations "
+            "spike detection and estimated spatial correlation using the recorded viewport, and actionable recommendations "
             "adjusted for the target device budget.\n\n"
             "Workflow: start_profiling → user plays game → stop PIE → get_results\n\n"
             "Metrics captured: frame timing (FPS, game/render/GPU thread times), "
-            "rendering (draw calls, triangles rendered), memory (total, texture streaming), "
+            "rendering (draw calls, primitives), memory (editor process, streaming textures), "
             "and spatial context (player position, camera frustum).\n\n"
             "Spike analysis correlates FPS drops with actors visible in the camera frustum, "
             "identifies high-poly actors without LODs, excessive draw calls, and generates "
@@ -36,9 +37,9 @@ public:
         );
         Info.Parameters = {
             FMCPToolParameter(TEXT("operation"), TEXT("string"),
-                TEXT("Operation: 'start_profiling', 'get_status', or 'get_results'"), true),
+                TEXT("Operation: 'start_profiling', 'stop_profiling', 'get_status', or 'get_results'"), true),
             FMCPToolParameter(TEXT("interval_ms"), TEXT("number"),
-                TEXT("start_profiling: Sampling interval in ms (default 200, min 50)"), false),
+                TEXT("start_profiling: Sampling interval in ms (default 200, range 50 to 60000)"), false),
             FMCPToolParameter(TEXT("target_device"), TEXT("string"),
                 TEXT("start_profiling: Device preset for recommendation thresholds — "
                     "'quest_3_standalone', 'mobile', 'pc_mid', 'pc_high' (default)"), false),
