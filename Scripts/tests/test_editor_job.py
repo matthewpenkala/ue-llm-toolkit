@@ -92,7 +92,7 @@ class EditorJobCase(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="editor-job-test-")
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve(strict=True)
         self.editor = self.root / "Unreal Engine" / "Binaries" / "UnrealEditor-Cmd.exe"
         self.project = self.root / "My Project" / "Lab.uproject"
         self.script = self.root / "Toolkit Scripts" / "treatment_job.py"

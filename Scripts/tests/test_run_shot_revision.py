@@ -16,7 +16,7 @@ class ShotCommandletTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        root = Path(temporary.name)
+        root = Path(temporary.name).resolve(strict=True)
         self.editor = root / "UnrealEditor-Cmd.exe"
         self.editor.touch()
         self.project = root / "Engineering Fixture.uproject"
